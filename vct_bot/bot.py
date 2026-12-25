@@ -216,11 +216,24 @@ class VCTBot(discord.Client):
         return msg.id
 
     # ---- alert role self-selection --------------------------------------
+    def _regional_alert_roles(self) -> dict[str, int]:
+        canonical = {"americas": "Americas", "emea": "EMEA", "pacific": "Pacific", "china": "China"}
+        merged: dict[str, int] = {}
+        for name, value in (self.settings.regional_alert_roles or {}).items():
+            if value:
+                merged[canonical.get(str(name).lower(), str(name))] = int(value)
+        stored = self.db.get_setting("regional_alert_role_ids") or {}
+        if isinstance(stored, dict):
+            for name, value in stored.items():
+                if value:
+                    merged[canonical.get(str(name).lower(), str(name))] = int(value)
+        return merged
+
     def _alert_role_id(self, key: str) -> int | None:
         if key == "all":
             return self.db.get_setting("alerts_role_id") or self.settings.alerts_role_id
-        roles = self.db.get_setting("regional_alert_role_ids") or self.settings.regional_alert_roles or {}
-        val = roles.get(key.capitalize())
+        roles = self._regional_alert_roles()
+        val = roles.get({"emea": "EMEA"}.get(key.lower(), key.capitalize()))
         return int(val) if val else None
 
     async def handle_alert_toggle(self, interaction: discord.Interaction) -> None:
@@ -437,8 +450,8 @@ class VCTBot(discord.Client):
             if region == "all":
                 self.db.set_setting("alerts_role_id", role.id)
             elif region in {"americas", "emea", "pacific", "china"}:
-                roles = self.db.get_setting("regional_alert_role_ids") or dict(self.settings.regional_alert_roles)
-                roles[region.capitalize()] = role.id
+                roles = self._regional_alert_roles()
+                roles[{"emea": "EMEA"}.get(region, region.capitalize())] = role.id
                 self.db.set_setting("regional_alert_role_ids", roles)
             else:
                 await interaction.response.send_message("Region must be all, americas, emea, pacific or china.", ephemeral=True)
@@ -479,12 +492,13 @@ class VCTBot(discord.Client):
             if not await require_admin(interaction):
                 return
             await interaction.response.defer(ephemeral=True)
+            roles = self._regional_alert_roles()
             role_ids = {
                 "all": self.db.get_setting("alerts_role_id") or self.settings.alerts_role_id,
-                "Americas": (self.db.get_setting("regional_alert_role_ids") or self.settings.regional_alert_roles or {}).get("Americas"),
-                "EMEA": (self.db.get_setting("regional_alert_role_ids") or self.settings.regional_alert_roles or {}).get("EMEA"),
-                "Pacific": (self.db.get_setting("regional_alert_role_ids") or self.settings.regional_alert_roles or {}).get("Pacific"),
-                "China": (self.db.get_setting("regional_alert_role_ids") or self.settings.regional_alert_roles or {}).get("China"),
+                "Americas": roles.get("Americas"),
+                "EMEA": roles.get("EMEA"),
+                "Pacific": roles.get("Pacific"),
+                "China": roles.get("China"),
             }
             channel = self.target_channel()
             if channel is None:
