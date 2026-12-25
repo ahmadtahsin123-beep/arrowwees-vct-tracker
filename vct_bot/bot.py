@@ -96,6 +96,7 @@ class ScorecardView(discord.ui.View):
         super().__init__(timeout=300)
         self.bot = bot
         self.match = match
+        self.match_id = match.id
         self.page = page
         self.game_number = game_number
         card = render_scorecard(match, game_number=game_number, page=page)
