@@ -251,6 +251,12 @@ class VCTBot(discord.Client):
         except discord.Forbidden:
             await interaction.response.send_message("I do not have permission to manage that alert role.", ephemeral=True)
 
+    async def on_interaction(self, interaction: discord.Interaction) -> None:
+        if interaction.type is discord.InteractionType.component:
+            custom_id = (interaction.data or {}).get("custom_id", "") or ""
+            if custom_id.startswith("vct:alerts:"):
+                await self.handle_alert_toggle(interaction)
+
     # ---- scorecards ------------------------------------------------------
     async def show_scorecard(self, interaction: discord.Interaction, match_id: str, *, game_number: int | None = None, page: str = "map") -> None:
         match = self.db.load_match(match_id)
@@ -273,9 +279,6 @@ class VCTBot(discord.Client):
             card = render_match_card(match, None, self.settings, self.service.streams)
             if card.buttons:
                 self.add_view(MatchCardView(self, card), message_id=int(row["message_id"]))
-        panel_id = self.db.get_setting("alerts_panel_message_id")
-        if panel_id:
-            self.add_view(AlertsView(self), message_id=int(panel_id))
         try:
             await self.tree.sync(guild=self.guild_obj)
             logger.info("Synced /vct commands to guild %s", self.settings.guild_id)
