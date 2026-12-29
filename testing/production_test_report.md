@@ -63,15 +63,42 @@ Dashboard content after deploy (fresh):
   ACS, KAST, Rating, headshot-kill % and clutch stats labelled as not provided
   by GRID Open Access.
 
-## Not tested in production
+## Additional click-through on `23503d3` (same session)
 
-- Live panel button on dashboard (same code path as Upcoming/Results).
-- Players button on dashboard (same modal code path as Teams, which passed).
-- Team Roster / Performance / Player Stats / Compare buttons and player
-  profile panel click-through (rendered in unit tests; Map Stats passed).
-- Reminder delivery after the change (no past-due matches in the window).
-- `/vct player Jamppi` re-check in Discord after the lookup fix (unit test
-  passes; local live GRID lookup returns Jamppi, Team Vitality).
+- Live on dashboard: PASS — new ephemeral LIVE MATCHES panel; dashboard unchanged.
+- Players on dashboard: PASS — "Open a player" modal; `Jamppi` opened a new
+  ephemeral player profile panel; dashboard unchanged.
+- Team FUT Esports: Roster (9 GRID-linked players), Performance (record, form,
+  ranking, map performance) and Player Stats panels: PASS, edited in place.
+- Team Compare and player panel sub-buttons (Recent, Performance, Agent Pool,
+  Maps, Teams, Events, Compare): not clicked in production (unit tests only).
+- Reminder delivery after the change: not tested (no past-due matches in window).
+
+## Deploy `3db22c8` — lifetime history backfill (2026-12-29 23:07 UTC)
+
+Deployed with Redeploy on Starter. Console:
+
+```
+[runtime] deployed 3db22c8e10a8dc744f7b8478406ac1a51896d150 Add lifetime history backfill and state the statistics match window
+VCT Tracker online as A.W VCT Tracker#9736
+Discovery: {'ok': True, 'approved': 230, 'new': 0, 'updated': 230, 'cancelled': 0,
+'backfilled': 14, 'backfill_errors': 0,
+'history': '2026-08-31..2026-09-30 new=14', 'warnings': [], 'error': None}
+```
+
+- Live GRID check: VALORANT series exist back to 2022 Q2 (about 6,800 series
+  from 2022-04 to 2026-12; 0 in 2020-01 to 2022-03).
+- History backfill scans one 30-day window per discovery cycle backwards to
+  `2022-04-01` (about 56 windows). Backfill resolves up to 240 past matches
+  per cycle. Full fill needs about 10-15 hours of background running.
+- Discord check: Players -> `Jamppi` profile now shows: "Statistics count
+  stored GRID matches only. Normal discovery window: last 90 days back and 60
+  days forward. History backfill is loading older matches: loaded back to
+  2026-08-31, target 2022-04-01. This is not a full career yet." Sample went
+  from 6 to 7 stored matches (21 maps) after the first history window.
+- Master dashboard message stayed the dashboard on the Players click.
+- Production env `VCT_DISCOVERY_BACK_DAYS=90` is active, so the note correctly
+  shows 90 days back.
 
 ## Per-feature state
 
@@ -96,4 +123,7 @@ Dashboard content after deploy (fresh):
 | Matches in 2026-12-21 to 2027-01-13 gap | BLOCKED BY API — GRID has 0 series in that range |
 | Kickoff team names | COMPLETED WITH DATA LIMITS — GRID sends TBD placeholders |
 | Profile lookup fix (`name:` prefix, empty cache) | COMPLETED AND TESTED — unit test passes, not re-checked in Discord |
-| Player profile, Team Roster/Performance/Compare click-through | PARTIAL — rendered in unit tests, not clicked in production |
+| Player profile (Players modal -> Jamppi) | COMPLETED WITH DATA LIMITS — clicked in production; shows window and history progress note |
+| Lifetime history backfill | PARTIAL — deployed `3db22c8`; running in background, needs about 10-15 hours to reach 2022-04-01 |
+| Team Roster / Performance / Player Stats / Live / Players modal | COMPLETED AND TESTED — clicked in production on `23503d3`/`3db22c8` |
+| Team Compare and player panel sub-buttons | PARTIAL — rendered in unit tests, not clicked in production |

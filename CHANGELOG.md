@@ -3,8 +3,9 @@
 ## 2026-12-29 — Lifetime history backfill and sample window notes
 
 - Why profiles showed few matches: player and team statistics counted only
-  stored matches from the discovery window (last 45 days back, 60 days
-  forward). Jamppi showed 6 stored matches for that reason.
+  stored matches from the discovery window (code default 45 days back,
+  production env 90 days back, 60 days forward). Jamppi showed 6 stored
+  matches for that reason.
 - New gradual history backfill: every discovery cycle loads one 30-day window
   of older GRID VALORANT series, starting at now − 45 days and going back to
   `VCT_HISTORY_START` (default `2022-04-01`, the first GRID VALORANT data
@@ -17,6 +18,10 @@
   window size, backfill progress (`loaded back to DATE, target DATE`), and
   that the sample is not a full career until backfill finishes.
 - Tests: 19 passed, 18 subtests passed (2 new history/sample-note tests).
+- Deployed `3db22c8` on FadeHost (Starter): first history window
+  `2026-08-31..2026-09-30 new=14`, backfilled 14, 0 errors. Discord Jamppi
+  profile now shows the window note (loaded back to 2026-08-31, target
+  2022-04-01) and 7 stored matches (was 6).
 
 ## 2026-12-29 — Click fixes, dashboard protection, fresher data
 

@@ -44,7 +44,7 @@
 
 - Statistics (player profile, team profile, statistics explorer) count stored
   GRID matches only. Before this change the sample was the discovery window
-  only: last 45 days back and 60 days forward.
+  only: code default 45 days back (production env set 90), 60 days forward.
 - Live GRID check on 2026-12-29 found VALORANT series back to 2022 Q2
   (about 6,800 series from 2022-04 to 2026-12). GRID Open Access returns
   older series with the same `allSeries` date filter.
