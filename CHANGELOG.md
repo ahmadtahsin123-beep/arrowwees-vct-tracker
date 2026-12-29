@@ -23,6 +23,8 @@
 - Tests: 17 passed, 18 subtests passed.
 - Fix: dashboard grouped upcoming count no longer stops at 40 rows
   (`upcoming[:500]`); it now matches the event panel counts.
+- `/vct upcoming` and `/vct schedule` group TBD team rows by event with a
+  match count and next start time. Regression test added for 45 TBD rows.
 - Live GRID check (temp DB): 190 series fetched in the window = 65 VCT Kickoff
   + 125 qualifier/LCQ series; 119 past results backfilled in one cycle.
 - Production (`54e2f73`): 230 accepted, 208 new, 119 backfilled. See

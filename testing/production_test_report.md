@@ -48,6 +48,11 @@ showed 20 + 20 instead of 34 + 31. Fixed in `vct_bot/panels.py`
 deploy quota was 0 of 3 left today (next free deploy in about 23 hours).
 Press **Redeploy** on FadeHost after the quota resets to apply it.
 
+A second small display upgrade is in commit `56c83ba` and later: `/vct
+upcoming` and `/vct schedule` group TBD team rows by event. Local live
+render now shows `VCT EMEA - Kickoff · 34 scheduled match(es)` and
+`VCT Americas - Kickoff · 31 scheduled match(es)` on the dashboard.
+
 ## Not completed in production
 
 - Click-through of team, player, event, rankings, stats, compare and

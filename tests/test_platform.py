@@ -274,6 +274,24 @@ class PlatformTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("No live VALORANT matches from GRID right now.", empty_desc)
         self.assertIn("No completed matches stored yet.", empty_desc)
 
+        # Grouped TBD count must cover all upcoming rows, not stop at 40.
+        many = [
+            {
+                "event_name": "VCT EMEA - Kickoff",
+                "team1_name": f"TBD-{i}",
+                "team2_name": f"TBD-{i + 1}",
+                "scheduled_at": "2027-01-14T12:00:00Z",
+                "region": "EMEA",
+                "taxonomy": "Kickoff",
+            }
+            for i in range(45)
+        ]
+        grouped_card = panels.render_dashboard({"now": utc_now(), "upcoming": many})
+        self.assertIn("45 scheduled match(es)", grouped_card.embeds[0]["description"])
+        grouped_list = panels.render_match_list(many, "upcoming")
+        self.assertIn("45 scheduled match(es)", grouped_list.embeds[0]["description"])
+        self.assertEqual(len(grouped_list.selects[0].options), 25)
+
         upcoming_rows = self.db.list_match_rows(statuses=("upcoming",), limit=10)
         live_list = panels.render_match_list([], "live")
         self.assertIn("No live", live_list.embeds[0]["description"])

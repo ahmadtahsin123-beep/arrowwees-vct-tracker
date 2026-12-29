@@ -22,7 +22,8 @@
   (`KICKOFF`, `QUALIFIER`, ...). Open Qualifier tournaments from GRID Central
   Data are listed even before their series are published.
 - **`/vct upcoming` and `/vct schedule`:** all future matches, not only major
-  VCT. Past matches are not shown as upcoming.
+  VCT. Rows with TBD teams are grouped by event with a count and next start
+  time. Past matches are not shown as upcoming.
 - **`/vct results`:** recent finished matches from every stored event.
 - **`/vct event`:** schedule, results, derived standings, teams and statistics
   for any stored or GRID VALORANT event.

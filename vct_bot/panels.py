@@ -223,9 +223,33 @@ def render_match_list(rows: list[dict[str, Any]], kind: str) -> RenderedCard:
         return RenderedCard(embeds=[embed], buttons=[_home_button()])
 
     lines: list[str] = []
-    for row in rows[:12]:
+    display: list[dict[str, Any]] = []
+    tbd_groups: dict[str, dict[str, Any]] = {}
+    for row in rows:
+        if kind in ("upcoming", "schedule") and (
+            _is_tbd_name(row.get("team1_name")) or _is_tbd_name(row.get("team2_name"))
+        ):
+            event_name = clean_event_name(row.get("event_name"), row.get("event_name"))
+            group = tbd_groups.get(event_name)
+            if group is not None:
+                group["count"] += 1
+                continue
+            group = {"kind": "group", "event": event_name, "count": 1, "row": row}
+            tbd_groups[event_name] = group
+            display.append(group)
+        else:
+            display.append({"kind": "row", "row": row})
+    for entry in display[:12]:
+        row = entry["row"]
         event = clean_event_name(row.get("event_name"), row.get("event_name"))
         taxonomy = row.get("taxonomy") or "Other"
+        if entry["kind"] == "group":
+            region = row.get("region") or "Unknown"
+            lines.append(
+                f"🟡 **{entry['event']}** · {entry['count']} scheduled match(es)\n"
+                f"   next {discord_time(row.get('scheduled_at'), 'F')} · {region} · {taxonomy}"
+            )
+            continue
         if kind == "live":
             line = f"🟢 **{row.get('team1_name')} {row.get('series1')}–{row.get('series2')} {row.get('team2_name')}** · {event} · {taxonomy}"
             if row.get("current_map"):
