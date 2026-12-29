@@ -440,5 +440,62 @@ class PlatformTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(player.get("grid"))
 
 
+class HistoryBackfillTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.db_path = Path(self.tmp.name) / "history.sqlite3"
+        self.db = Database(self.db_path)
+        self.settings = Settings(
+            guild_id=1, channel_id=555, alerts_role_id=888, db_path=self.db_path,
+            reminder_minutes=15, data_delay_minutes=5, stale_seconds=600,
+            discovery_days=60, discovery_back_days=45, history_start="2024-01-01",
+        )
+
+        class DateAwareGrid(FakeGrid):
+            async def discover_series(self, *, start=None, end=None, title_id=None, days=60):
+                self.calls["discover_series"] += 1
+                out = []
+                for n in self.nodes:
+                    ts = n["startTimeScheduled"]
+                    if start is not None and ts < start.isoformat():
+                        continue
+                    if end is not None and ts >= end.isoformat():
+                        continue
+                    out.append(match_from_central_node(n))
+                return out, []
+
+        self.grid = DateAwareGrid()
+        template = copy.deepcopy(self.grid.nodes[0])
+        template["id"] = "8001"
+        template["startTimeScheduled"] = "2024-06-10T12:00:00Z"
+        template["updatedAt"] = "2024-06-10T15:00:00Z"
+        self.grid.nodes.append(template)
+        self.service = VCTService(self.db, self.grid, CompetitionFilter(), self.settings)
+
+    async def asyncTearDown(self):
+        self.db.close()
+        self.tmp.cleanup()
+
+    async def test_history_window_loads_old_series_and_advances_cursor(self):
+        now = utc(2026, 12, 29, 22, 0)
+        # Pretend the previous window ended on 2024-07-01.
+        self.db.set_setting("history_cursor", "2024-07-01T00:00:00+00:00")
+        report = await self.service.sync_schedule(now)
+        self.assertTrue(report.ok, report.error)
+        self.assertIsNotNone(self.db.get_match_row("8001"))
+        self.assertEqual(self.db.get_setting("history_cursor"), "2024-06-01T00:00:00+00:00")
+        self.assertIn("new=1", report.history or "")
+
+    async def test_sample_note_states_backfill_progress_and_window(self):
+        platform = PlatformService(self.db, None, self.settings, CompetitionFilter())
+        note = platform.sample_note()
+        self.assertIn("last 45 days back and 60 days forward", note)
+        self.assertIn("not a full career", note)
+        self.db.set_setting("history_cursor", "2024-01-01T00:00:00+00:00")
+        done = platform.sample_note()
+        self.assertIn("complete back to 2024-01-01", done)
+        self.assertNotIn("not a full career", done)
+
+
 if __name__ == "__main__":
     unittest.main()

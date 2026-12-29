@@ -31,6 +31,14 @@ def load_dotenv(path: Path | None = None) -> None:
             os.environ[key] = value
 
 
+def _history_start_env() -> str:
+    """First date of the one-time history backfill. Set off/none to disable."""
+    raw = os.getenv("VCT_HISTORY_START", "2022-04-01").strip()
+    if raw.lower() in ("off", "none", "disabled", "0"):
+        return ""
+    return raw or "2022-04-01"
+
+
 def _int_env(name: str, default: int | None = None) -> int | None:
     raw = os.getenv(name, "").strip()
     if not raw:
@@ -52,6 +60,7 @@ class Settings:
     db_path: Path = ROOT / "data" / "vct_tracker.sqlite3"
     discovery_days: int = 60
     discovery_back_days: int = 45
+    history_start: str = "2022-04-01"
     discovery_interval_seconds: int = 900
     poll_interval_seconds: int = 60
     dashboard_interval_seconds: int = 300
@@ -91,6 +100,7 @@ class Settings:
             # before a Kickoff). Keep a wide window so upcoming matches show up.
             discovery_days=max(60, _int_env("VCT_DISCOVERY_DAYS", 60) or 60),
             discovery_back_days=max(45, _int_env("VCT_DISCOVERY_BACK_DAYS", 45) or 45),
+            history_start=_history_start_env(),
             discovery_interval_seconds=_int_env("VCT_DISCOVERY_INTERVAL_SECONDS", 900) or 900,
             poll_interval_seconds=_int_env("VCT_POLL_INTERVAL_SECONDS", 60) or 60,
             dashboard_interval_seconds=_int_env("VCT_DASHBOARD_INTERVAL_SECONDS", 300) or 300,

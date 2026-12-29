@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import logging
 import re
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Any, Awaitable, Callable
 
 from . import analytics
@@ -38,6 +38,19 @@ def clean_lookup_query(query: str | None) -> str:
     """Strip accidental slash-command option prefixes like 'name:Jamppi'."""
     text = (query or "").strip()
     return re.sub(r"^(?:name|team|player|event)\s*:\s*", "", text, flags=re.IGNORECASE).strip()
+
+
+def _parse_iso_day(value: str | None) -> datetime | None:
+    raw = (value or "").strip()
+    if not raw:
+        return None
+    try:
+        parsed = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed
 
 
 def event_match_key(name: str | None) -> str:
@@ -156,7 +169,33 @@ class PlatformService:
                 profile["id"] = str(grid_team.get("id") or "")
         if profile is None:
             return None
+        profile["sample_note"] = self.sample_note()
         return profile
+
+    def sample_note(self) -> str:
+        """Explain which matches the stored statistics cover."""
+        back = self.settings.discovery_back_days
+        fwd = self.settings.discovery_days
+        base = (
+            "Statistics count stored GRID matches only. "
+            f"Normal discovery window: last {back} days back and {fwd} days forward."
+        )
+        start_dt = _parse_iso_day(self.settings.history_start)
+        if start_dt is None:
+            return base + " Older matches are not loaded, so this is not a full career."
+        cursor = _parse_iso_day(self.db.get_setting("history_cursor") or "")
+        start_day = start_dt.date().isoformat()
+        if cursor is None or cursor > start_dt:
+            loaded_to = (cursor.date().isoformat() if cursor else (utc_now() - timedelta(days=back)).date().isoformat())
+            return (
+                base
+                + f" History backfill is loading older matches: loaded back to {loaded_to}, "
+                + f"target {start_day}. This is not a full career yet."
+            )
+        return (
+            base
+            + f" History backfill is complete back to {start_day}; very old or small events may be missing from GRID Open Access."
+        )
 
     async def get_roster(self, team_id: str | None) -> dict[str, Any]:
         if self.grid is None:
@@ -256,6 +295,7 @@ class PlatformService:
         else:
             profile["current_team"] = profile.get("team") or "Unknown"
             profile["current_team_id"] = ""
+        profile["sample_note"] = self.sample_note()
         return profile
 
     # ---- events -----------------------------------------------------------
@@ -493,7 +533,9 @@ class PlatformService:
 
     def stats(self, **filters: Any) -> dict[str, Any]:
         filters.setdefault("min_maps", self.settings.stats_min_maps)
-        return analytics.stats_explorer(self.db, **filters)
+        result = analytics.stats_explorer(self.db, **filters)
+        result["sample_note"] = self.sample_note()
+        return result
 
     def filter_options(self) -> dict[str, list[str]]:
         return analytics.filter_options(self.db)

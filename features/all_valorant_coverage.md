@@ -40,6 +40,22 @@
 - 0 series exist in GRID for 2026-12-21 to 2027-01-13, so the list is empty
   in that gap. This is a GRID coverage limit.
 
+## History (lifetime) backfill
+
+- Statistics (player profile, team profile, statistics explorer) count stored
+  GRID matches only. Before this change the sample was the discovery window
+  only: last 45 days back and 60 days forward.
+- Live GRID check on 2026-12-29 found VALORANT series back to 2022 Q2
+  (about 6,800 series from 2022-04 to 2026-12). GRID Open Access returns
+  older series with the same `allSeries` date filter.
+- The bot now backfills one 30-day window per discovery cycle, from
+  `now − 45 days` back to `VCT_HISTORY_START` (default `2022-04-01`).
+  Cursor is stored in DB setting `history_cursor`; up to 240 past matches
+  get their Series State per cycle. A full 2022→2026 fill takes roughly
+  10-15 hours of running time in the background.
+- Panels state the window and progress, so a small sample is never shown as
+  a full career. Set `VCT_HISTORY_START=off` to disable history backfill.
+
 ## Limits
 
 - GRID Open Access does not carry every match shown on VLR.gg. Only series

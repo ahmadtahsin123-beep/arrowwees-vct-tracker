@@ -1,5 +1,23 @@
 # Changelog — ArrowWee's VCT Tracker
 
+## 2026-12-29 — Lifetime history backfill and sample window notes
+
+- Why profiles showed few matches: player and team statistics counted only
+  stored matches from the discovery window (last 45 days back, 60 days
+  forward). Jamppi showed 6 stored matches for that reason.
+- New gradual history backfill: every discovery cycle loads one 30-day window
+  of older GRID VALORANT series, starting at now − 45 days and going back to
+  `VCT_HISTORY_START` (default `2022-04-01`, the first GRID VALORANT data
+  seen in a live check). Progress is saved in DB setting `history_cursor`.
+  Past Series State backfill runs up to 240 matches per cycle; failed rows are
+  retried after 6 hours.
+- Cancellation check now reads only upcoming rows inside the current window,
+  so old history rows cannot hide new rows from it.
+- Player, team and statistics panels now state the match window clearly:
+  window size, backfill progress (`loaded back to DATE, target DATE`), and
+  that the sample is not a full career until backfill finishes.
+- Tests: 19 passed, 18 subtests passed (2 new history/sample-note tests).
+
 ## 2026-12-29 — Click fixes, dashboard protection, fresher data
 
 - Persistent dashboard stays untouched on clicks. Button clicks on a channel

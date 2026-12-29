@@ -294,6 +294,37 @@ class Database:
             (iso(cutoff), limit),
         )
 
+    def list_upcoming_between(
+        self,
+        *,
+        start: datetime,
+        end: datetime,
+        statuses: tuple[str, ...] = ("upcoming", "postponed"),
+        limit: int = 200,
+    ) -> list[dict[str, Any]]:
+        """Rows in a date range. Keeps history rows from hiding current rows."""
+        marks = ",".join("?" for _ in statuses)
+        return self._fetchall(
+            f"SELECT * FROM matches WHERE status IN ({marks}) AND scheduled_at >= ? AND scheduled_at <= ? "
+            "ORDER BY scheduled_at ASC LIMIT ?",
+            (*statuses, iso(start), iso(end), limit),
+        )
+
+    def list_backfill_candidates(
+        self,
+        *,
+        cutoff: datetime,
+        retry_before: datetime,
+        limit: int = 400,
+    ) -> list[dict[str, Any]]:
+        """Past rows without a successful Series State fetch, newest first."""
+        return self._fetchall(
+            "SELECT * FROM matches WHERE status IN ('upcoming','postponed') AND scheduled_at < ? "
+            "AND last_success_at IS NULL AND (last_fetch_at IS NULL OR last_fetch_at < ?) "
+            "ORDER BY scheduled_at DESC LIMIT ?",
+            (iso(cutoff), iso(retry_before), limit),
+        )
+
     def recent_results(self, limit: int = 10) -> list[dict[str, Any]]:
         return self._fetchall(
             "SELECT * FROM matches WHERE status='finished' ORDER BY scheduled_at DESC LIMIT ?",

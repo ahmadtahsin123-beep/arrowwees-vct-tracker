@@ -35,11 +35,13 @@ class SyncReport:
     backfill_errors: int = 0
     warnings: list[str] | None = None
     error: str | None = None
+    history: str | None = None
 
     def as_dict(self) -> dict[str, Any]:
         return {
             "ok": self.ok, "approved": self.approved, "new": self.new,
             "updated": self.updated, "cancelled": self.cancelled, "backfilled": self.backfilled, "backfill_errors": self.backfill_errors,
+            "history": self.history,
             "warnings": self.warnings or [], "error": self.error,
         }
 
@@ -185,7 +187,7 @@ class VCTService:
             if not warnings:
                 window_start = now - timedelta(hours=2)
                 window_end = end
-                rows = self.db.list_match_rows(statuses=("upcoming", "postponed"), limit=200)
+                rows = self.db.list_upcoming_between(start=window_start, end=window_end, limit=200)
                 for row in rows:
                     if row["id"] in approved_ids:
                         continue
@@ -201,25 +203,36 @@ class VCTService:
                     else:
                         self.db.update_match(row["id"], missing_syncs=missing)
 
+            # One window of the lifetime history backfill (oldest months are
+            # loaded slowly, one window per cycle).
+            try:
+                history_note, history_ids = await self._sync_history(now, title_id)
+                report.history = history_note
+                newly_past_ids.extend(history_ids)
+            except Exception as exc:
+                logger.warning("History backfill step failed: %s: %s", type(exc).__name__, exc)
+                report.history = f"error: {type(exc).__name__}"
+
             # Silent backfill: resolve past-due approved matches (newly found or
             # previously inserted without a successful Series State fetch) so
             # results/history are correct without flooding the channel.
+            backfill_limit = 240
             backfill_ids: list[str] = []
             _seen: set[str] = set()
             for _mid in newly_past_ids:
                 if _mid not in _seen:
                     _seen.add(_mid)
                     backfill_ids.append(_mid)
-            for _row in self.db.list_match_rows(statuses=("upcoming", "postponed"), limit=400):
-                if len(backfill_ids) >= 120:
+            for _row in self.db.list_backfill_candidates(
+                cutoff=now - timedelta(hours=2), retry_before=now - timedelta(hours=6), limit=600
+            ):
+                if len(backfill_ids) >= backfill_limit:
                     break
                 if _row["id"] in _seen:
                     continue
-                _sched = parse_dt(_row.get("scheduled_at"))
-                if _sched and _sched < now - timedelta(hours=2) and not _row.get("last_success_at"):
-                    _seen.add(_row["id"])
-                    backfill_ids.append(_row["id"])
-            for _mid in backfill_ids[:120]:
+                _seen.add(_row["id"])
+                backfill_ids.append(_row["id"])
+            for _mid in backfill_ids[:backfill_limit]:
                 _res = await self.poll_match(_mid, now, publish=False)
                 if _res.get("ok"):
                     report.backfilled += 1
@@ -233,6 +246,53 @@ class VCTService:
             self.db.finish_ingest_run(run_id, False, message[:500])
             self.db.log_delivery(None, "sync_schedule", "error", message[:300])
             return SyncReport(ok=False, error=message, warnings=[])
+
+    async def _sync_history(self, now: datetime, title_id: str) -> tuple[str | None, list[str]]:
+        """Load one past time window of VALORANT series for lifetime stats.
+
+        The cursor is saved in DB settings (`history_cursor`). Each discovery
+        cycle scans one 30-day window backwards until `history_start`.
+        """
+        start_raw = (self.settings.history_start or "").strip()
+        if not start_raw:
+            return None, []
+        try:
+            start_dt = datetime.fromisoformat(start_raw)
+        except ValueError:
+            logger.warning("VCT_HISTORY_START is not a valid date: %s", start_raw)
+            return None, []
+        if start_dt.tzinfo is None:
+            start_dt = start_dt.replace(tzinfo=timezone.utc)
+        cursor_raw = self.db.get_setting("history_cursor")
+        cursor = parse_dt(cursor_raw) if cursor_raw else None
+        if cursor is None:
+            cursor = now - timedelta(days=self.settings.discovery_back_days)
+        if cursor <= start_dt:
+            return f"done back to {start_dt.date().isoformat()}", []
+        win_start = max(cursor - timedelta(days=30), start_dt)
+        win_end = cursor
+        central, _warnings = await self.grid.discover_series(
+            start=win_start, end=win_end, title_id=title_id, days=30
+        )
+        new_ids: list[str] = []
+        for candidate in central:
+            cls = self._classify(candidate)
+            if not cls.approved:
+                continue
+            if self.db.get_match_row(candidate.id) is not None:
+                continue
+            candidate.region = cls.region
+            candidate.taxonomy = cls.taxonomy
+            candidate.event_name = clean_event_name(candidate.tournament_name, candidate.event_name)
+            self.db.insert_match(candidate, region=candidate.region, taxonomy=candidate.taxonomy)
+            self.db.log_delivery(candidate.id, "discovered", "ok", f"history: {candidate.event_name}")
+            if candidate.scheduled_at <= now:
+                new_ids.append(candidate.id)
+        self.db.set_setting("history_cursor", iso(win_start))
+        return (
+            f"{win_start.date().isoformat()}..{win_end.date().isoformat()} new={len(new_ids)}",
+            new_ids,
+        )
 
     def _fallback_stream(self, match: MatchRecord, status: str) -> tuple[str | None, str]:
         from .render import official_stream

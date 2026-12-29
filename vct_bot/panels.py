@@ -506,7 +506,12 @@ def render_team_panel(profile: dict[str, Any], page: str = "overview", *, roster
                  "footer": {"text": "Data: GRID Open Access · stored VALORANT matches"}}
     if profile.get("logo"):
         embed["thumbnail"] = {"url": profile["logo"]}
-    embed["fields"] = [            {"name": "Sample note", "value": "All team statistics are calculated only from stored VALORANT matches in this bot. They are not official league tables.", "inline": False} ] if page in ("performance", "maps", "players") else []
+    sample_note = profile.get("sample_note") or "Statistics count stored GRID matches only. This is not a full career."
+    if page == "overview" and not profile.get("no_stored_matches"):
+        embed["description"] = _truncate(embed["description"] + "\n\n" + sample_note, DISCORD_DESC_LIMIT)
+    embed["fields"] = [
+        {"name": "Sample note", "value": _truncate(sample_note + " Team statistics are not official league tables.", 1024), "inline": False}
+    ] if page in ("overview", "performance", "maps", "players") else []
 
     buttons = [
         ButtonSpec("Overview", custom_id="vct:teamnav:overview", style="primary" if page == "overview" else "secondary"),
@@ -574,7 +579,8 @@ def render_player_panel(profile: dict[str, Any], page: str = "overview", *, is_f
             "K/D = kills / deaths · ADR = damage dealt / rounds · KPR = kills / rounds · APR = assists / rounds.\n"
             "HS is the raw GRID headshot count, not a headshot-kill percentage.\n"
             "ACS, KAST, Rating, first deaths and clutches are not provided by GRID Open Access, so they are not shown.\n"
-            f"Sample: {metrics.get('matches', 0)} stored finished match(es), {metrics.get('maps', 0)} map(s), {metrics.get('rounds', 0)} rounds."
+            f"Sample: {metrics.get('matches', 0)} stored finished match(es), {metrics.get('maps', 0)} map(s), {metrics.get('rounds', 0)} rounds.\n"
+            f"{profile.get('sample_note') or 'Statistics count stored GRID matches only. This is not a full career.'}"
         )
         embed = {"color": color, "title": f"🎯 {name} — PERFORMANCE", "description": _truncate(body, DISCORD_DESC_LIMIT),
                  "footer": {"text": "Calculated from stored GRID Series State player rows"}}
@@ -635,6 +641,7 @@ def render_player_panel(profile: dict[str, Any], page: str = "overview", *, is_f
             lines.append(_metric_text(metrics))
             lines.append("")
             lines.append(f"**Sample:** {metrics.get('matches', 0)} stored match(es), {metrics.get('maps', 0)} map(s).")
+            lines.append(profile.get("sample_note") or "Statistics count stored GRID matches only. This is not a full career.")
         lines.append("")
         lines.append("GRID Open Access does not provide real name, country, age or profile photo; those fields are not shown.")
         lines.append("Use the buttons below for recent matches, performance, agent pool, map performance, teams, events and comparison.")
@@ -849,6 +856,7 @@ def render_stats_panel(result: dict[str, Any]) -> RenderedCard:
                 f"{result.get('formula', '')}\nSample: {result.get('total_players', 0)} player(s) from {result.get('matches', 0)} stored finished match(es), minimum {result.get('min_maps', 2)} maps per player.",
                 1024,
             ), "inline": False},
+            {"name": "Match window", "value": _truncate(result.get("sample_note") or "Statistics count stored GRID matches only. This is not a full career.", 1024), "inline": False},
             {"name": "Data limits", "value": "ACS, KAST, Rating, headshot-kill % and clutch stats are not provided by GRID Open Access and are not calculated. HS counts are raw GRID headshot counts.", "inline": False},
         ],
         "footer": {"text": "Calculated from stored GRID Series State player rows"},
