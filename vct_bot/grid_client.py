@@ -10,7 +10,20 @@ from typing import Any
 import aiohttp
 
 from .models import MatchRecord, SeriesState, iso, match_from_central_node, state_from_grid, utc_now
-from .queries import DISCOVER_SERIES_QUERY, SERIES_STATE_QUERY, TITLES_QUERY
+from .queries import (
+    DISCOVER_SERIES_QUERY,
+    PLAYER_BY_ID_QUERY,
+    PLAYER_SEARCH_QUERY,
+    SERIES_STATE_QUERY,
+    TEAM_BY_ID_QUERY,
+    TEAM_ROSTER_QUERY,
+    TEAM_SEARCH_QUERY,
+    TITLES_QUERY,
+    TOURNAMENT_BY_ID_QUERY,
+    TOURNAMENT_DATE_QUERY,
+    TOURNAMENT_SEARCH_QUERY,
+    TOURNAMENT_SERIES_QUERY,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -227,6 +240,182 @@ class GridClient:
         else:
             warnings.append("Central Data pagination stopped at max_pages")
         return matches, warnings
+
+    # ---- on-demand profiles (cached by PlatformService) ------------------
+    @staticmethod
+    def _tournament_node(node: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "id": str(node.get("id") or ""),
+            "name": str(node.get("name") or ""),
+            "short_name": str(node.get("nameShortened") or ""),
+            "start_date": node.get("startDate"),
+            "end_date": node.get("endDate"),
+            "prize_pool": (node.get("prizePool") or {}).get("amount"),
+            "teams": [
+                {"id": str(t.get("id") or ""), "name": str(t.get("name") or ""), "short": str(t.get("nameShortened") or "")}
+                for t in (node.get("teams") or [])
+            ],
+            "children": [
+                {"id": str(c.get("id") or ""), "name": str(c.get("name") or ""), "short": str(c.get("nameShortened") or "")}
+                for c in (node.get("children") or [])
+            ],
+        }
+
+    @staticmethod
+    def _series_node(node: dict[str, Any]) -> dict[str, Any]:
+        raw_teams = node.get("teams") or []
+
+        def _team(entry: dict[str, Any] | None) -> dict[str, Any]:
+            base = (entry or {}).get("baseInfo") or {}
+            return {
+                "id": str(base.get("id") or ""),
+                "name": str(base.get("name") or "TBD"),
+                "short": str(base.get("nameShortened") or ""),
+                "logo": base.get("logoUrl"),
+            }
+
+        tournament = node.get("tournament") or {}
+        fmt = node.get("format") or {}
+        return {
+            "id": str(node.get("id") or ""),
+            "scheduled_at": node.get("startTimeScheduled"),
+            "event_name": str(tournament.get("nameShortened") or tournament.get("name") or "VCT Event"),
+            "tournament_name": str(tournament.get("name") or ""),
+            "tournament_id": str(tournament.get("id") or ""),
+            "format_short": str(fmt.get("nameShortened") or ""),
+            "format_name": str(fmt.get("name") or ""),
+            "team1": _team(raw_teams[0]) if len(raw_teams) > 0 else _team(None),
+            "team2": _team(raw_teams[1]) if len(raw_teams) > 1 else _team(None),
+        }
+
+    async def search_teams(self, name: str, first: int = 10) -> list[dict[str, Any]]:
+        title_id = await self.find_valorant_title_id()
+        payload = await self._post(
+            CENTRAL_URL, TEAM_SEARCH_QUERY,
+            {"titleId": title_id, "name": name, "first": max(1, min(first, 50))},
+            bucket="central", min_interval=3.1,
+        )
+        edges = (((payload.get("data") or {}).get("teams") or {}).get("edges") or [])
+        return [dict(edge.get("node") or {}) for edge in edges]
+
+    async def get_team(self, team_id: str) -> dict[str, Any] | None:
+        payload = await self._post(
+            CENTRAL_URL, TEAM_BY_ID_QUERY, {"id": str(team_id)}, bucket="central", min_interval=3.1
+        )
+        node = (payload.get("data") or {}).get("team")
+        return dict(node) if node else None
+
+    async def get_roster(self, team_id: str, first: int = 50) -> dict[str, Any]:
+        title_id = await self.find_valorant_title_id()
+        payload = await self._post(
+            CENTRAL_URL, TEAM_ROSTER_QUERY,
+            {"titleId": title_id, "teamId": str(team_id), "first": max(1, min(first, 50))},
+            bucket="central", min_interval=3.1,
+        )
+        players = ((payload.get("data") or {}).get("players") or {})
+        result = []
+        for edge in players.get("edges") or []:
+            node = edge.get("node") or {}
+            team = node.get("team") or {}
+            result.append({
+                "id": str(node.get("id") or ""),
+                "nickname": str(node.get("nickname") or "Unknown"),
+                "team_id": str(team.get("id") or ""),
+                "team_name": str(team.get("name") or ""),
+                "roles": [str(r.get("name")) for r in (node.get("roles") or []) if r.get("name")],
+            })
+        return {"total": int(players.get("totalCount") or len(result)), "players": result}
+
+    async def search_players(self, nickname: str, first: int = 10) -> list[dict[str, Any]]:
+        title_id = await self.find_valorant_title_id()
+        payload = await self._post(
+            CENTRAL_URL, PLAYER_SEARCH_QUERY,
+            {"titleId": title_id, "nickname": nickname, "first": max(1, min(first, 50))},
+            bucket="central", min_interval=3.1,
+        )
+        edges = (((payload.get("data") or {}).get("players") or {}).get("edges") or [])
+        result = []
+        for edge in edges:
+            node = edge.get("node") or {}
+            team = node.get("team") or {}
+            result.append({
+                "id": str(node.get("id") or ""),
+                "nickname": str(node.get("nickname") or "Unknown"),
+                "team_id": str(team.get("id") or ""),
+                "team_name": str(team.get("name") or ""),
+                "team_short": str(team.get("nameShortened") or ""),
+                "roles": [str(r.get("name")) for r in (node.get("roles") or []) if r.get("name")],
+            })
+        return result
+
+    async def get_player(self, player_id: str) -> dict[str, Any] | None:
+        payload = await self._post(
+            CENTRAL_URL, PLAYER_BY_ID_QUERY, {"id": str(player_id)}, bucket="central", min_interval=3.1
+        )
+        node = (payload.get("data") or {}).get("player")
+        if not node:
+            return None
+        team = node.get("team") or {}
+        return {
+            "id": str(node.get("id") or ""),
+            "nickname": str(node.get("nickname") or "Unknown"),
+            "team_id": str(team.get("id") or ""),
+            "team_name": str(team.get("name") or ""),
+            "team_short": str(team.get("nameShortened") or ""),
+            "roles": [str(r.get("name")) for r in (node.get("roles") or []) if r.get("name")],
+            "updated_at": node.get("updatedAt"),
+        }
+
+    async def search_tournaments(self, name: str, first: int = 30) -> list[dict[str, Any]]:
+        title_id = await self.find_valorant_title_id()
+        payload = await self._post(
+            CENTRAL_URL, TOURNAMENT_SEARCH_QUERY,
+            {"titleId": title_id, "name": name, "first": max(1, min(first, 50))},
+            bucket="central", min_interval=3.1,
+        )
+        edges = (((payload.get("data") or {}).get("tournaments") or {}).get("edges") or [])
+        return [self._tournament_node(edge.get("node") or {}) for edge in edges]
+
+    async def list_tournaments(self, start_gte: str, first: int = 50) -> list[dict[str, Any]]:
+        """List VALORANT tournaments starting on/after a date (YYYY-MM-DD)."""
+        title_id = await self.find_valorant_title_id()
+        payload = await self._post(
+            CENTRAL_URL, TOURNAMENT_DATE_QUERY,
+            {"titleId": title_id, "startGte": start_gte, "first": max(1, min(first, 50))},
+            bucket="central", min_interval=3.1,
+        )
+        edges = (((payload.get("data") or {}).get("tournaments") or {}).get("edges") or [])
+        return [self._tournament_node(edge.get("node") or {}) for edge in edges]
+
+    async def get_tournament(self, tournament_id: str) -> dict[str, Any] | None:
+        payload = await self._post(
+            CENTRAL_URL, TOURNAMENT_BY_ID_QUERY, {"id": str(tournament_id)}, bucket="central", min_interval=3.1
+        )
+        node = (payload.get("data") or {}).get("tournament")
+        return self._tournament_node(node) if node else None
+
+    async def get_tournament_series(
+        self,
+        tournament_name: str,
+        start_gte: str,
+        start_lte: str,
+        first: int = 50,
+    ) -> list[dict[str, Any]]:
+        """List series for tournaments whose name contains `tournament_name`."""
+        title_id = await self.find_valorant_title_id()
+        if not tournament_name:
+            return []
+        payload = await self._post(
+            CENTRAL_URL, TOURNAMENT_SERIES_QUERY,
+            {
+                "titleId": title_id, "name": tournament_name,
+                "startGte": start_gte, "startLte": start_lte,
+                "first": max(1, min(first, 50)),
+            },
+            bucket="central", min_interval=3.1,
+        )
+        edges = (((payload.get("data") or {}).get("allSeries") or {}).get("edges") or [])
+        return [self._series_node(edge.get("node") or {}) for edge in edges]
 
     async def get_series_state(self, series_id: str) -> SeriesState:
         payload = await self._post(

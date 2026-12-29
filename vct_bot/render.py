@@ -8,7 +8,7 @@ from typing import Any
 
 from .competitions import clean_event_name
 from .config import Settings, load_json
-from .models import GameState, MatchRecord, PlayerStat, SeriesState, iso, parse_dt, utc_now
+from .models import MatchRecord, PlayerStat, SeriesState, iso, parse_dt, utc_now
 
 IST = timezone(timedelta(hours=5, minutes=30))
 VCT_RED = 0xE0464B
@@ -16,6 +16,7 @@ LIVE_RED = 0xE0464B
 UPCOMING_BLUE = 0x3B82F6
 FINAL_GOLD = 0xD4A017
 STALE_AMBER = 0xF59E0B
+ACCENT_PURPLE = 0x8B5CF6
 DISCORD_DESC_LIMIT = 4000
 
 
@@ -29,16 +30,23 @@ class ButtonSpec:
 
 
 @dataclass
+class SelectMenuSpec:
+    custom_id: str
+    placeholder: str
+    options: list[dict[str, str]]  # [{"label": ..., "value": ..., "description": optional}]
+
+
+@dataclass
 class RenderedCard:
     content: str = ""
     embeds: list[dict[str, Any]] = field(default_factory=list)
     buttons: list[ButtonSpec] = field(default_factory=list)
     select_options: list[dict[str, str]] = field(default_factory=list)
+    selects: list[SelectMenuSpec] = field(default_factory=list)
     hash: str = ""
 
 
 def _coerce_dt(dt: datetime | str) -> datetime | None:
-    # DB rows carry ISO strings; MatchRecord fields carry datetimes. Accept both.
     return parse_dt(dt)
 
 
@@ -86,6 +94,10 @@ def format_status(status: str) -> str:
     }.get(status, status.upper())
 
 
+def status_indicator(status: str) -> str:
+    return {"live": "🟢", "upcoming": "🟡", "finished": "⚪", "cancelled": "🔴", "postponed": "🟠"}.get(status, "⚪")
+
+
 def clean_format(match: MatchRecord) -> str:
     if match.format_short:
         return match.format_short.upper()
@@ -95,11 +107,7 @@ def clean_format(match: MatchRecord) -> str:
 
 
 def official_stream(match: MatchRecord, streams: dict[str, Any], *, phase: str) -> tuple[str | None, str]:
-    """Return (url, label). Never invent a match URL.
-
-    A GRID series stream URL is preferred. Otherwise use the verified official
-    regional/global channel listing. If no verified link exists, return none.
-    """
+    """Return (url, label). Never invent a match URL."""
     label = {
         "upcoming": "📺 OFFICIAL BROADCAST",
         "live": "📺 WATCH LIVE",
@@ -146,7 +154,7 @@ def _data_line(match: MatchRecord, settings: Settings, now: datetime) -> str:
     if match.stale:
         last = updated.astimezone(timezone.utc).strftime("%d %b %Y, %H:%M UTC") if updated else "unknown"
         return f"⚠ **LIVE DATA DELAYED**\nLast successful update: {last}"
-    when = discord_time(updated, "R") if updated else "not yet received"
+    when = discord_time(updated, "R") if updated else f"<t:{int(now.timestamp())}:R>"
     return f"Data source: Riot Games Open Access powered by GRID · delay about {delay} min · updated {when}"
 
 
@@ -186,6 +194,24 @@ def _match_hash(match: MatchRecord, state: SeriesState | None, now: datetime) ->
     return hashlib.sha256(json.dumps(payload, sort_keys=True, default=str).encode()).hexdigest()
 
 
+def match_view_buttons(match: MatchRecord, *, streams: dict[str, Any] | None = None) -> list[ButtonSpec]:
+    """Buttons for the persistent match card, ordered by usefulness."""
+    streams = streams or load_json("streams.json")
+    buttons: list[ButtonSpec] = [
+        ButtonSpec("📊 FULL SCORECARD", custom_id=f"vct:score:{match.id}", style="primary"),
+        ButtonSpec("🧾 PLAYERS", custom_id=f"vct:view:{match.id}:players", style="secondary"),
+        ButtonSpec("⚡ PERFORMANCE", custom_id=f"vct:view:{match.id}:performance", style="secondary"),
+        ButtonSpec("💰 ECONOMY", custom_id=f"vct:view:{match.id}:economy", style="secondary"),
+    ]
+    phase = "live" if match.status == "live" else ("finished" if match.status == "finished" else "upcoming")
+    stream_url, stream_label = official_stream(match, streams, phase=phase)
+    if stream_url:
+        buttons.append(ButtonSpec(stream_label, url=stream_url, style="link"))
+    if match.vlr_verified and match.vlr_url:
+        buttons.append(ButtonSpec("🔎 VLR MATCH PAGE", url=match.vlr_url, style="link"))
+    return buttons
+
+
 def render_match_card(match: MatchRecord, state: SeriesState | None, settings: Settings, streams: dict[str, Any] | None = None, *, now: datetime | None = None) -> RenderedCard:
     now = now or utc_now()
     streams = streams or load_json("streams.json")
@@ -194,11 +220,15 @@ def render_match_card(match: MatchRecord, state: SeriesState | None, settings: S
     color = {"upcoming": UPCOMING_BLUE, "live": LIVE_RED, "finished": FINAL_GOLD}.get(status, VCT_RED)
     if match.stale:
         color = STALE_AMBER
-    embed: dict[str, Any] = {"color": color, "footer": {"text": f"ArrowWee's VCT Live Centre · {status.upper()}"}}
-    buttons: list[ButtonSpec] = []
+    indicator = status_indicator(status)
+    embed: dict[str, Any] = {
+        "color": color,
+        "footer": {"text": f"ArrowWee's VCT Live Centre · {indicator} {status.upper()}"},
+    }
+    buttons = match_view_buttons(match, streams=streams)
     select_options: list[dict[str, str]] = []
 
-    if status == "upcoming" or status == "postponed" or status == "cancelled":
+    if status in ("upcoming", "postponed", "cancelled"):
         embed["title"] = f"🏆 VCT {event}"
         if status == "postponed":
             countdown_line = "⏳ **STARTS IN:** Time to be confirmed"
@@ -213,17 +243,11 @@ def render_match_card(match: MatchRecord, state: SeriesState | None, settings: S
             f"📅 **MATCH DATE:** {fmt_utc(match.scheduled_at).split(',')[0]}\n"
             f"🕒 **START TIME:**\nIST: {fmt_ist(match.scheduled_at)}\nUTC: {fmt_utc(match.scheduled_at)}\n"
             f"Local: {discord_time(match.scheduled_at, 'F')}\n\n"
-            f"📍 **STATUS:** {format_status(status)}\n"
+            f"📍 **STATUS:** {indicator} {format_status(status)}\n"
             f"{countdown_line}\n\n"
             f"{_data_line(match, settings, now)}"
         )
         embed["fields"] = []
-        buttons.append(ButtonSpec("📊 FULL SCORECARD", custom_id=f"vct:score:{match.id}", style="primary"))
-        stream_url, stream_label = official_stream(match, streams, phase="upcoming")
-        if stream_url:
-            buttons.append(ButtonSpec(stream_label, url=stream_url, style="link"))
-        if match.vlr_verified and match.vlr_url:
-            buttons.append(ButtonSpec("🔎 VLR MATCH PAGE", url=match.vlr_url, style="link"))
     elif status == "live":
         embed["title"] = f"< LIVE MATCH >\n🏆 VCT {event}"
         lead = ""
@@ -235,7 +259,7 @@ def render_match_card(match: MatchRecord, state: SeriesState | None, settings: S
         elif state and state.started and not state.finished:
             lead = "Series in progress."
         desc_parts = [
-            f"🌍 **REGION:** {match.region.upper()} · 🎮 **FORMAT:** {clean_format(match)}",
+            f"🟢 **LIVE NOW** · 🌍 **REGION:** {match.region.upper()} · 🎮 **FORMAT:** {clean_format(match)}",
             f"🔵 **{match.team1.name} {match.series1}**\n🔴 **{match.team2.name} {match.series2}**",
         ]
         if match.current_map:
@@ -248,15 +272,8 @@ def render_match_card(match: MatchRecord, state: SeriesState | None, settings: S
         if lead:
             desc_parts.append(f"**SERIES PROGRESS:** {lead}")
         desc_parts.append(f"**DATA STATUS:** {_data_line(match, settings, now)}")
-        desc = "\n\n".join(desc_parts)
-        embed["description"] = desc[:DISCORD_DESC_LIMIT]
+        embed["description"] = "\n\n".join(desc_parts)[:DISCORD_DESC_LIMIT]
         embed["fields"] = []
-        buttons.append(ButtonSpec("📊 FULL SCORECARD", custom_id=f"vct:score:{match.id}", style="primary"))
-        stream_url, stream_label = official_stream(match, streams, phase="live")
-        if stream_url:
-            buttons.append(ButtonSpec(stream_label, url=stream_url, style="link"))
-        if match.vlr_verified and match.vlr_url:
-            buttons.append(ButtonSpec("🔎 VLR MATCH PAGE", url=match.vlr_url, style="link"))
     else:  # finished
         embed["title"] = f"< FINAL RESULT >\n🏆 VCT {event}"
         winner = _team_name(match.winner_team_id or "", match)
@@ -265,21 +282,15 @@ def render_match_card(match: MatchRecord, state: SeriesState | None, settings: S
             for g in match.games if g.started or g.finished or g.team1_score or g.team2_score
         ) or "Map results: Data unavailable"
         embed["description"] = (
-            f"🌍 **REGION:** {match.region.upper()} · 🎮 **FORMAT:** {clean_format(match)}\n\n"
+            f"⚪ **COMPLETED** · 🌍 **REGION:** {match.region.upper()} · 🎮 **FORMAT:** {clean_format(match)}\n\n"
             f"🔵 **{match.team1.name} {match.series1}**\n🔴 **{match.team2.name} {match.series2}**\n\n"
             f"**WINNER: {winner if match.winner_team_id else 'Data unavailable'}**\n\n"
             f"**MAP RESULTS:**\n{map_lines}\n\n"
             f"**SERIES RESULT:** {winner} wins {match.series1}-{match.series2}.\n"
-            f"📊 Full player scorecards are available with the button below.\n\n"
+            f"📊 Open the buttons below for structured player statistics, performance and economy.\n\n"
             f"{_data_line(match, settings, now)}"
         )
         embed["fields"] = []
-        buttons.append(ButtonSpec("📊 FULL SCORECARD", custom_id=f"vct:score:{match.id}", style="primary"))
-        if match.vlr_verified and match.vlr_url:
-            buttons.append(ButtonSpec("🔎 VLR MATCH PAGE", url=match.vlr_url, style="link"))
-        stream_url, stream_label = official_stream(match, streams, phase="finished")
-        if stream_url:
-            buttons.append(ButtonSpec("📺 OFFICIAL REPLAY", url=stream_url, style="link"))
 
     for g in match.games:
         select_options.append({"label": f"Map {g.number} — {g.map_name}", "value": str(g.number)})
@@ -304,7 +315,7 @@ def render_reminder(match: MatchRecord, settings: Settings, *, role_id: int | No
             f"🎮 **FORMAT:** {clean_format(match)}\n\n"
             f"Get ready for the match!"
         ),
-        "footer": {"text": "ArrowWee's VCT Live Centre · 15-minute match alert"},
+        "footer": {"text": f"ArrowWee's VCT Live Centre · {settings.reminder_minutes}-minute match alert"},
     }
     buttons: list[ButtonSpec] = []
     link = _match_url(match)
@@ -318,10 +329,19 @@ def render_reminder(match: MatchRecord, settings: Settings, *, role_id: int | No
     return card
 
 
-def _player_table(players: list[PlayerStat], team_name: str, rounds: int = 0) -> str:
-    rows = [p for p in players if p.team_name == team_name] or [p for p in players if p.team_id and p.team_id == next((x.team_id for x in players if x.team_name == team_name), "")]
+# ---------------------------------------------------------------------------
+# scorecard helpers (structured embed fields, no pipe tables)
+# ---------------------------------------------------------------------------
+def _kpr(p: PlayerStat) -> float | None:
+    if p.rounds_played <= 0:
+        return None
+    return round(p.kills / p.rounds_played, 2)
+
+
+def _team_totals(players: list[PlayerStat], team_name: str) -> dict[str, Any]:
+    rows = [p for p in players if p.team_name == team_name]
     if not rows:
-        return f"**{team_name.upper()}**\nPlayer statistics unavailable from GRID for this map."
+        rows = [p for p in players if p.team_id and p.team_id == next((x.team_id for x in players if x.team_name == team_name), "")]
     kills = sum(p.kills for p in rows)
     deaths = sum(p.deaths for p in rows)
     assists = sum(p.assists for p in rows)
@@ -329,21 +349,54 @@ def _player_table(players: list[PlayerStat], team_name: str, rounds: int = 0) ->
     damage = sum(p.damage_dealt for p in rows)
     damage_taken = sum(p.damage_taken for p in rows)
     first_kills = sum(1 for p in rows if p.first_kill)
-    team_hs = round(headshots / kills * 100.0, 1) if kills > 0 and headshots > 0 else None
-    lines = [
-        f"**{team_name.upper()}** · K/D/A {kills}/{deaths}/{assists} · DMG {damage} · DT {'—' if damage_taken <= 0 else damage_taken} · HS% {'—' if team_hs is None else f'{team_hs:.1f}%'} · FK {first_kills}",
-        "| Player | Agent | K | D | A | ADR | HS% | DT | FK |",
-        "|---|---|---:|---:|---:|---:|---:|---:|:---:|",
-    ]
-    for p in rows:
-        agent = p.agent or "—"
-        adr = "—" if p.adr is None else f"{p.adr:.1f}"
-        hs = "—" if p.hs_percent is None else f"{p.hs_percent:.0f}%"
-        dt = "—" if p.damage_taken <= 0 else str(p.damage_taken)
-        fk = "★" if p.first_kill else "—"
-        name = p.name.replace("|", " ")[:24]
-        lines.append(f"| {name} | {agent.replace('|', ' ')} | {p.kills} | {p.deaths} | {p.assists} | {adr} | {hs} | {dt} | {fk} |")
-    return "\n".join(lines)
+    rounds = max((p.rounds_played for p in rows), default=0)
+    return {
+        "players": rows, "kills": kills, "deaths": deaths, "assists": assists,
+        "headshots": headshots, "damage": damage, "damage_taken": damage_taken,
+        "first_kills": first_kills, "rounds": rounds,
+        "adr": round(damage / rounds, 1) if rounds and damage > 0 else None,
+        "kd": round(kills / deaths, 2) if deaths > 0 else None,
+    }
+
+
+def _player_field(p: PlayerStat) -> dict[str, Any]:
+    agent = p.agent or "Agent unavailable"
+    adr = "—" if p.adr is None else f"{p.adr:.1f}"
+    kpr = "—" if _kpr(p) is None else f"{_kpr(p):.2f}"
+    dt = "—" if p.damage_taken <= 0 else str(p.damage_taken)
+    fk = "★" if p.first_kill else "—"
+    hs = str(p.headshots) if p.headshots > 0 else "—"
+    value = (
+        f"K/D/A  `{p.kills} / {p.deaths} / {p.assists}`\n"
+        f"ADR  **{adr}** · KPR {kpr}\n"
+        f"DMG {p.damage_dealt} · DT {dt} · HS {hs} · FK {fk}"
+    )
+    return {"name": f"**{p.name[:60]}** · {agent[:40]}", "value": value[:1024], "inline": False}
+
+
+def _team_block_fields(team_name: str, players: list[PlayerStat]) -> list[dict[str, Any]]:
+    totals = _team_totals(players, team_name)
+    rows = totals["players"]
+    if not rows:
+        return [{
+            "name": f"🏆 {team_name[:80]}",
+            "value": "Player statistics are not available from GRID for this map.",
+            "inline": False,
+        }]
+    adr = "—" if totals["adr"] is None else f"{totals['adr']:.1f}"
+    kd = "—" if totals["kd"] is None else f"{totals['kd']:.2f}"
+    fields: list[dict[str, Any]] = [{
+        "name": f"🏆 {team_name[:80]} — team totals",
+        "value": (
+            f"K/D/A  `{totals['kills']} / {totals['deaths']} / {totals['assists']}` · "
+            f"ADR {adr} · K/D {kd}\n"
+            f"DMG {totals['damage']} · DT {totals['damage_taken']} · "
+            f"HS {totals['headshots']} (raw) · FK {totals['first_kills']}"
+        ),
+        "inline": False,
+    }]
+    fields.extend(_player_field(p) for p in rows)
+    return fields
 
 
 def _series_totals(match: MatchRecord, team_name: str) -> dict[str, Any]:
@@ -351,7 +404,6 @@ def _series_totals(match: MatchRecord, team_name: str) -> dict[str, Any]:
         "kills": 0, "deaths": 0, "assists": 0, "headshots": 0,
         "damage": 0, "damage_taken": 0, "first_kills": 0, "rounds": 0,
     }
-    # Rounds are a map property; do not add them once per player.
     totals["rounds"] = sum(g.team1_score + g.team2_score for g in match.games)
     for g in match.games:
         for p in g.players:
@@ -366,23 +418,59 @@ def _series_totals(match: MatchRecord, team_name: str) -> dict[str, Any]:
     return totals
 
 
+SCORECARD_NOTES = (
+    "Calculated: ADR = damage / rounds · K/D = kills / deaths · KPR = kills / rounds. "
+    "HS is the raw GRID headshot count (not a percentage). "
+    "ACS, KAST and Rating are not provided by GRID Open Access; no values are invented."
+)
+
+
+def _scorecard_buttons(match: MatchRecord, selected: int, total_maps: int, page: str, *, back_url: str | None) -> list[ButtonSpec]:
+    buttons = [
+        ButtonSpec("◀ PREVIOUS MAP", custom_id=f"vct:mapnav:{match.id}:{max(1, selected - 1)}", style="secondary", disabled=selected <= 1),
+        ButtonSpec("NEXT MAP ▶", custom_id=f"vct:mapnav:{match.id}:{min(total_maps, selected + 1)}", style="secondary", disabled=selected >= total_maps),
+        ButtonSpec("📈 SERIES SUMMARY", custom_id=f"vct:summary:{match.id}", style="secondary"),
+        ButtonSpec("⚡ PERFORMANCE", custom_id=f"vct:view:{match.id}:performance", style="secondary"),
+        ButtonSpec("💰 ECONOMY", custom_id=f"vct:view:{match.id}:economy", style="secondary"),
+    ]
+    if page != "map":
+        buttons.append(ButtonSpec("📊 MAP SCORECARD", custom_id=f"vct:view:{match.id}:players", style="primary"))
+    if back_url:
+        buttons.append(ButtonSpec("↩ BACK TO MATCH", url=back_url, style="link"))
+    if match.vlr_verified and match.vlr_url:
+        buttons.append(ButtonSpec("🔎 VLR MATCH PAGE", url=match.vlr_url, style="link"))
+    return buttons
+
+
 def render_scorecard(match: MatchRecord, *, game_number: int | None = None, page: str = "map", have_channel_id: int | None = None) -> RenderedCard:
     """Render an ephemeral interactive scorecard.
 
-    Only stats actually supplied by GRID are shown. GRID Open Access does not
-    expose ACS, KAST or a rating value; those are shown as unavailable.
+    Pages: map (default / players), summary, overview, performance, economy.
+    Only statistics actually supplied by GRID are shown.
     """
     event = clean_event_name(match.event_name, match.event_name).upper()
     games = match.games
+    back_url = _match_url(match) or _channel_url(match)
     if not games:
         embed = {
             "color": VCT_RED,
             "title": f"📊 VCT {event} — SCORECARD",
             "description": f"**{match.team1.name} vs {match.team2.name}**\n\nNo map data is available yet. The scorecard will populate when GRID publishes game data (about 5 minutes delay).",
         }
-        card = RenderedCard(embeds=[embed], buttons=[ButtonSpec("↩ BACK TO MATCH", url=_match_url(match) or _channel_url(match), style="link")])
+        card = RenderedCard(embeds=[embed], buttons=[ButtonSpec("↩ BACK TO MATCH", url=back_url, style="link")])
         card.hash = hashlib.sha256(f"{match.id}:none".encode()).hexdigest()
         return card
+
+    # Determine selected map for map-based pages.
+    selected = 1
+    if game_number is not None:
+        selected = next((g.number for g in games if g.number == game_number), games[0].number)
+    else:
+        current = next((g.number for g in games if g.started and not g.finished), games[-1].number if match.status == "finished" else games[0].number)
+        selected = current
+    game = next((g for g in games if g.number == selected), games[0])
+    select_menu = [{"label": f"Map {g.number} — {g.map_name}", "value": str(g.number)} for g in games]
+
     if page == "summary":
         winner = _team_name(match.winner_team_id or "", match) if match.winner_team_id else "Data unavailable"
         series_duration = fmt_duration(match.series_duration_seconds)
@@ -400,66 +488,182 @@ def render_scorecard(match: MatchRecord, *, game_number: int | None = None, page
             game_duration = fmt_duration(g.duration_seconds)
             suffix = f" · {game_duration}" if game_duration else ""
             lines.append(f"Map {g.number} — {g.map_name}: {g.team1_score}-{g.team2_score} ({state}{suffix})")
+        fields = []
         for team_name in (match.team1.name, match.team2.name):
             t = _series_totals(match, team_name)
-            hs = round(t["headshots"] / t["kills"] * 100, 1) if t["kills"] and t["headshots"] else None
-            lines.append(
-                f"\n**{team_name.upper()} SERIES TOTALS**\n"
-                f"K {t['kills']} · D {t['deaths']} · A {t['assists']} · DMG {t['damage']} · DT {t['damage_taken']} · HS% {'—' if hs is None else f'{hs:.1f}%'} · FK {t['first_kills']}"
-            )
-        lines.append("\nADR = damage dealt / rounds. DT = damage taken. HS% = headshots / kills. FK = first kill of map. ACS, KAST and Rating are not provided by GRID Open Access; no values are invented.")
-        embed = {"color": VCT_RED, "title": f"📊 VCT {event} — SERIES SUMMARY", "description": "\n".join(lines)[:DISCORD_DESC_LIMIT]}
+            adr = round(t["damage"] / t["rounds"], 1) if t["rounds"] and t["damage"] else None
+            kd = round(t["kills"] / t["deaths"], 2) if t["deaths"] else None
+            fields.append({
+                "name": f"🏆 {team_name[:80]} — series totals",
+                "value": (
+                    f"K/D/A  `{t['kills']} / {t['deaths']} / {t['assists']}` · ADR {'—' if adr is None else f'{adr:.1f}'} · "
+                    f"K/D {'—' if kd is None else f'{kd:.2f}'}\n"
+                    f"DMG {t['damage']} · DT {t['damage_taken']} · HS {t['headshots']} (raw) · FK {t['first_kills']}"
+                ),
+                "inline": False,
+            })
+        embed = {
+            "color": VCT_RED,
+            "title": f"📊 VCT {event} — SERIES SUMMARY",
+            "description": "\n".join(lines)[:DISCORD_DESC_LIMIT] + f"\n\n{SCORECARD_NOTES}",
+            "fields": fields,
+        }
         card = RenderedCard(
             embeds=[embed],
-            buttons=[
-                ButtonSpec("📄 VIEW MAP SCORECARD", custom_id=f"vct:score:{match.id}", style="primary"),
-                ButtonSpec("↩ BACK TO MATCH", url=_match_url(match) or _channel_url(match), style="link"),
-            ],
-            select_options=[{"label": f"Map {g.number} — {g.map_name}", "value": str(g.number)} for g in games],
+            buttons=_scorecard_buttons(match, selected, len(games), "summary", back_url=back_url),
+            select_options=select_menu,
         )
         card.hash = hashlib.sha256(f"{match.id}:summary".encode()).hexdigest()
         return card
 
-    # Map page
-    selected = 1
-    if game_number is not None:
-        selected = next((g.number for g in games if g.number == game_number), games[0].number)
-    else:
-        current = next((g.number for g in games if g.started and not g.finished), games[-1].number if match.status == "finished" else games[0].number)
-        selected = current
-    game = next((g for g in games if g.number == selected), games[0])
-    players = game.players
-    game_state = "LIVE" if game.started and not game.finished else ("FINAL" if game.finished else "NOT STARTED")
+    if page == "overview":
+        winner = _team_name(match.winner_team_id or "", match) if match.winner_team_id else "Data unavailable"
+        lines = [
+            f"🏆 **VCT {event}**",
+            f"🌍 **REGION:** {match.region.upper()} · 🎮 **FORMAT:** {clean_format(match)}",
+            f"🗓 **START:** {discord_time(match.scheduled_at, 'F')} · {fmt_utc(match.scheduled_at)}",
+            f"**{match.team1.name} {match.series1} — {match.series2} {match.team2.name}**",
+            f"**WINNER:** {winner}",
+        ]
+        duration = fmt_duration(match.series_duration_seconds)
+        if duration:
+            lines.append(f"**DURATION:** {duration}")
+        lines.append(f"**STATUS:** {status_indicator(match.status)} {format_status(match.status)}")
+        lines.append("")
+        lines.append("**MAP RESULTS:**")
+        for g in games:
+            state = "LIVE" if g.started and not g.finished else ("FINAL" if g.finished else "NOT STARTED")
+            lines.append(f"Map {g.number} — {g.map_name}: {g.team1_score}-{g.team2_score} ({state})")
+        lines.append("")
+        lines.append("Data source: Riot Games Open Access powered by GRID · about 5 minutes delay")
+        embed = {
+            "color": VCT_RED,
+            "title": f"📊 VCT {event} — MATCH OVERVIEW",
+            "description": "\n".join(lines)[:DISCORD_DESC_LIMIT],
+        }
+        card = RenderedCard(
+            embeds=[embed],
+            buttons=_scorecard_buttons(match, selected, len(games), "overview", back_url=back_url),
+            select_options=select_menu,
+        )
+        card.hash = hashlib.sha256(f"{match.id}:overview".encode()).hexdigest()
+        return card
+
+    if page == "performance":
+        fields: list[dict[str, Any]] = []
+        for team_name in (match.team1.name, match.team2.name):
+            totals = _team_totals(game.players, team_name)
+            rows = sorted(totals["players"], key=lambda p: (-(p.adr or 0), -p.kills, p.name.lower()))
+            adr = "—" if totals["adr"] is None else f"{totals['adr']:.1f}"
+            kd = "—" if totals["kd"] is None else f"{totals['kd']:.2f}"
+            fields.append({
+                "name": f"⚡ {team_name[:80]} — map performance",
+                "value": (
+                    f"Team: K/D/A `{totals['kills']}/{totals['deaths']}/{totals['assists']}` · ADR {adr} · K/D {kd}\n"
+                    f"DMG {totals['damage']} · DT {totals['damage_taken']} · FK {totals['first_kills']}\n"
+                    + ("\n".join(
+                        f"• **{p.name}** ({p.agent or '—'}): ADR {'—' if p.adr is None else f'{p.adr:.1f}'} · "
+                        f"K/D {'—' if p.kd is None else f'{p.kd:.2f}'} · K {p.kills} · D {p.deaths} · A {p.assists} · FK {'★' if p.first_kill else '—'}"
+                        for p in rows[:5]
+                    ) if rows else "No player statistics for this map.")
+                ),
+                "inline": False,
+            })
+        embed = {
+            "color": VCT_RED,
+            "title": f"⚡ VCT {event} — MAP {game.number} PERFORMANCE",
+            "description": (
+                f"**MAP {game.number} — {game.map_name.upper()}** · "
+                f"{match.team1.name} {game.team1_score} — {game.team2_score} {match.team2.name}\n\n"
+                f"{SCORECARD_NOTES}\n"
+                "Round logs and first deaths are not provided by GRID Open Access."
+            ),
+            "fields": fields,
+        }
+        card = RenderedCard(
+            embeds=[embed],
+            buttons=_scorecard_buttons(match, selected, len(games), "performance", back_url=back_url),
+            select_options=select_menu,
+        )
+        card.hash = hashlib.sha256(f"{match.id}:performance:{game.number}".encode()).hexdigest()
+        return card
+
+    if page == "economy":
+        has_economy = any(
+            (g.team1_networth or g.team2_networth or g.team1_loadout or g.team2_loadout or
+             any(p.net_worth for p in g.players))
+            for g in games
+        )
+        fields = []
+        if has_economy:
+            for team_name, money, loadout, networth, score in (
+                (match.team1.name, game.team1_money, game.team1_loadout, game.team1_networth, game.team1_score),
+                (match.team2.name, game.team2_money, game.team2_loadout, game.team2_networth, game.team2_score),
+            ):
+                team_players = [p for p in game.players if p.team_name == team_name]
+                player_lines = " · ".join(
+                    f"{p.name} {p.net_worth}" for p in sorted(team_players, key=lambda p: -p.net_worth)
+                ) or "No player economy values."
+                fields.append({
+                    "name": f"💰 {team_name[:80]} — map {game.number}",
+                    "value": (
+                        f"Score {score} · Money {money} · Loadout {loadout} · Net worth {networth}\n"
+                        f"{player_lines}"
+                    )[:1024],
+                    "inline": False,
+                })
+        embed = {
+            "color": VCT_RED,
+            "title": f"💰 VCT {event} — MAP {game.number} ECONOMY",
+            "description": (
+                f"**MAP {game.number} — {game.map_name.upper()}**\n"
+                f"**{match.team1.name} {game.team1_score} — {game.team2_score} {match.team2.name}**\n\n"
+                + ("End-of-map economy snapshot supplied by GRID Series State (money, loadout value, net worth)."
+                   if has_economy else
+                   "Economy data is not stored for this map. GRID Series State provides economy values only when the map is fetched after this update; older stored maps show no economy values.")
+                + "\nRound-by-round economy and buy classifications are not provided by GRID Open Access."
+            ),
+            "fields": fields,
+        }
+        card = RenderedCard(
+            embeds=[embed],
+            buttons=_scorecard_buttons(match, selected, len(games), "economy", back_url=back_url),
+            select_options=select_menu,
+        )
+        card.hash = hashlib.sha256(f"{match.id}:economy:{game.number}".encode()).hexdigest()
+        return card
+
+    # Default: map page (structured player fields, no pipe tables)
+    game_state = "🟢 LIVE" if game.started and not game.finished else ("⚪ FINAL" if game.finished else "🟡 NOT STARTED")
     map_duration = fmt_duration(game.duration_seconds)
-    rounds = game.team1_score + game.team2_score
     lines = [
         f"🏆 **VCT {event}**",
         f"🌍 **REGION:** {match.region.upper()} · 🎮 **FORMAT:** {clean_format(match)}",
         f"**MAP {game.number} — {game.map_name.upper()}** · {game_state}" + (f" · {map_duration}" if map_duration else ""),
         f"**{match.team1.name} {game.team1_score} — {game.team2_score} {match.team2.name}**",
         "",
-        _player_table(players, match.team1.name, rounds),
-        "",
-        _player_table(players, match.team2.name, rounds),
-        "",
-        "ADR = damage dealt / rounds. DT = damage taken. HS% = headshots / kills. FK = first kill of map. ACS, KAST and Rating are not provided by GRID Open Access; no values are invented.",
+        SCORECARD_NOTES,
     ]
-    embed = {"color": VCT_RED, "title": f"📊 VCT {event} — MAP {game.number} SCORECARD", "description": "\n".join(lines)[:DISCORD_DESC_LIMIT]}
-    buttons: list[ButtonSpec] = [
-        ButtonSpec("◀ PREVIOUS MAP", custom_id=f"vct:mapnav:{match.id}:{max(1, selected - 1)}", style="secondary", disabled=selected <= 1),
-        ButtonSpec("NEXT MAP ▶", custom_id=f"vct:mapnav:{match.id}:{min(len(games), selected + 1)}", style="secondary", disabled=selected >= len(games)),
-        ButtonSpec("📈 SERIES SUMMARY", custom_id=f"vct:summary:{match.id}", style="secondary"),
-        ButtonSpec("↩ BACK TO MATCH", url=_match_url(match) or _channel_url(match), style="link"),
-    ]
-    if match.vlr_verified and match.vlr_url:
-        buttons.append(ButtonSpec("🔎 VLR MATCH PAGE", url=match.vlr_url, style="link"))
+    fields = []
+    fields.extend(_team_block_fields(match.team1.name, game.players))
+    fields.extend(_team_block_fields(match.team2.name, game.players))
+    embed = {
+        "color": VCT_RED,
+        "title": f"📊 VCT {event} — MAP {game.number} SCORECARD",
+        "description": "\n".join(lines)[:DISCORD_DESC_LIMIT],
+        "fields": fields[:25],
+    }
     card = RenderedCard(
         embeds=[embed],
-        buttons=buttons,
-        select_options=[{"label": f"Map {g.number} — {g.map_name}", "value": str(g.number)} for g in games],
+        buttons=_scorecard_buttons(match, selected, len(games), "map", back_url=back_url),
+        select_options=select_menu,
     )
-    card.hash = hashlib.sha256(f"{match.id}:map:{game.number}:{game.team1_score}:{game.team2_score}:{len(players)}".encode()).hexdigest()
+    card.hash = hashlib.sha256(f"{match.id}:map:{game.number}:{game.team1_score}:{game.team2_score}:{len(game.players)}".encode()).hexdigest()
     return card
+
+
+class _DefaultSettings:
+    data_delay_minutes = 5
 
 
 def render_alerts_panel(roles: dict[str, int | None]) -> RenderedCard:

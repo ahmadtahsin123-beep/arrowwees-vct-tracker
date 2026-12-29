@@ -1,0 +1,66 @@
+{
+  "data": {
+    "seriesState": {
+      "id": "9001",
+      "version": "1.0",
+      "format": "Best of 3",
+      "started": true,
+      "finished": false,
+      "forfeited": false,
+      "valid": true,
+      "updatedAt": "2027-01-14T12:04:00Z",
+      "startedAt": "2027-01-14T11:10:00Z",
+      "duration": "PT54M",
+      "teams": [
+        {"id": "101", "name": "Team Alpha", "won": false, "score": 1},
+        {"id": "102", "name": "Team Bravo", "won": false, "score": 0}
+      ],
+      "games": [
+        {
+          "id": "g1", "sequenceNumber": 1, "started": true, "finished": true,
+          "forfeited": false, "paused": false, "startedAt": "2027-01-14T11:10:00Z",
+          "duration": "PT32M",
+          "map": {"name": "Ascent"},
+          "teams": [
+            {"id": "101", "name": "Team Alpha", "side": "Blue", "won": true, "score": 13, "players": [
+              {"id": "p1", "name": "Player One", "character": {"name": "Jett"}, "kills": 20, "deaths": 12, "killAssistsGiven": 5, "headshots": 8, "damageDealt": 2400, "damageTaken": 1700, "firstKill": true},
+              {"id": "p2", "name": "Player Two", "character": {"name": "Sova"}, "kills": 15, "deaths": 10, "killAssistsGiven": 9, "headshots": 4, "damageDealt": 1900, "damageTaken": 1600, "firstKill": false},
+              {"id": "p3", "name": "Player Three", "character": {"name": "Omen"}, "kills": 14, "deaths": 11, "killAssistsGiven": 6, "headshots": 5, "damageDealt": 1700, "damageTaken": 1700, "firstKill": false},
+              {"id": "p4", "name": "Player Four", "character": {"name": "Killjoy"}, "kills": 11, "deaths": 10, "killAssistsGiven": 4, "headshots": 3, "damageDealt": 1400, "damageTaken": 1500, "firstKill": false},
+              {"id": "p5", "name": "Player Five", "character": {"name": "Viper"}, "kills": 10, "deaths": 9, "killAssistsGiven": 7, "headshots": 2, "damageDealt": 1300, "damageTaken": 1400, "firstKill": false}
+            ]},
+            {"id": "102", "name": "Team Bravo", "side": "Red", "won": false, "score": 9, "players": [
+              {"id": "q1", "name": "Player Six", "character": {"name": "Raze"}, "kills": 17, "deaths": 15, "killAssistsGiven": 3, "headshots": 6, "damageDealt": 2100, "damageTaken": 1900, "firstKill": false},
+              {"id": "q2", "name": "Player Seven", "character": {"name": "Sova"}, "kills": 13, "deaths": 14, "killAssistsGiven": 8, "headshots": 4, "damageDealt": 1750, "damageTaken": 1800, "firstKill": true},
+              {"id": "q3", "name": "Player Eight", "character": {"name": "Omen"}, "kills": 11, "deaths": 14, "killAssistsGiven": 5, "headshots": 2, "damageDealt": 1500, "damageTaken": 1900, "firstKill": false},
+              {"id": "q4", "name": "Player Nine", "character": {"name": "Cypher"}, "kills": 9, "deaths": 13, "killAssistsGiven": 4, "headshots": 1, "damageDealt": 1200, "damageTaken": 1700, "firstKill": false},
+              {"id": "q5", "name": "Player Ten", "character": {"name": "Omen"}, "kills": 8, "deaths": 13, "killAssistsGiven": 6, "headshots": 1, "damageDealt": 1100, "damageTaken": 1600, "firstKill": false}
+            ]}
+          ]
+        },
+        {
+          "id": "g2", "sequenceNumber": 2, "started": true, "finished": false,
+          "forfeited": false, "paused": false, "startedAt": "2027-01-14T11:56:00Z",
+          "duration": "PT22M",
+          "map": {"name": "Haven"},
+          "teams": [
+            {"id": "101", "name": "Team Alpha", "side": "Red", "won": false, "score": 8, "players": [
+              {"id": "p1", "name": "Player One", "character": {"name": "Jett"}, "kills": 9, "deaths": 5, "killAssistsGiven": 2, "headshots": 4, "damageDealt": 1050, "damageTaken": 800, "firstKill": true},
+              {"id": "p2", "name": "Player Two", "character": {"name": "Sova"}, "kills": 8, "deaths": 4, "killAssistsGiven": 3, "headshots": 2, "damageDealt": 900, "damageTaken": 700, "firstKill": false},
+              {"id": "p3", "name": "Player Three", "character": {"name": "Omen"}, "kills": 7, "deaths": 5, "killAssistsGiven": 2, "headshots": 1, "damageDealt": 800, "damageTaken": 850, "firstKill": false},
+              {"id": "p4", "name": "Player Four", "character": {"name": "Killjoy"}, "kills": 6, "deaths": 5, "killAssistsGiven": 1, "headshots": 1, "damageDealt": 700, "damageTaken": 750, "firstKill": false},
+              {"id": "p5", "name": "Player Five", "character": {"name": "Viper"}, "kills": 5, "deaths": 5, "killAssistsGiven": 3, "headshots": 1, "damageDealt": 650, "damageTaken": 700, "firstKill": false}
+            ]},
+            {"id": "102", "name": "Team Bravo", "side": "Blue", "won": false, "score": 6, "players": [
+              {"id": "q1", "name": "Player Six", "character": {"name": "Raze"}, "kills": 8, "deaths": 7, "killAssistsGiven": 1, "headshots": 3, "damageDealt": 950, "damageTaken": 900, "firstKill": false},
+              {"id": "q2", "name": "Player Seven", "character": {"name": "Sova"}, "kills": 6, "deaths": 7, "killAssistsGiven": 3, "headshots": 1, "damageDealt": 750, "damageTaken": 850, "firstKill": false},
+              {"id": "q3", "name": "Player Eight", "character": {"name": "Omen"}, "kills": 5, "deaths": 7, "killAssistsGiven": 2, "headshots": 1, "damageDealt": 650, "damageTaken": 850, "firstKill": false},
+              {"id": "q4", "name": "Player Nine", "character": {"name": "Cypher"}, "kills": 4, "deaths": 7, "killAssistsGiven": 1, "headshots": 0, "damageDealt": 500, "damageTaken": 850, "firstKill": false},
+              {"id": "q5", "name": "Player Ten", "character": {"name": "Omen"}, "kills": 3, "deaths": 7, "killAssistsGenerated": 0, "killAssistsGiven": 2, "headshots": 0, "damageDealt": 450, "damageTaken": 850, "firstKill": false}
+            ]}
+          ]
+        }
+      ]
+    }
+  }
+}

@@ -1,0 +1,31 @@
+{
+  "note": "Synthetic fixture data. Not real match results.",
+  "data": {
+    "seriesState": {
+      "id": "9001", "version": "1.0", "format": "Best of 3", "started": true,
+      "finished": true, "forfeited": false, "valid": true,
+      "updatedAt": "2027-01-14T13:40:00Z", "startedAt": "2027-01-14T11:10:00Z",
+      "teams": [
+        {"id": "101", "name": "Team Alpha", "won": true, "score": 2},
+        {"id": "102", "name": "Team Bravo", "won": false, "score": 1}
+      ],
+      "games": [
+        {"id": "g1", "sequenceNumber": 1, "started": true, "finished": true, "forfeited": false, "paused": false, "map": {"name": "Ascent"},
+         "teams": [
+           {"id": "101", "name": "Team Alpha", "won": true, "score": 13, "players": [{"id": "p1", "name": "Player One", "character": {"name": "Jett"}, "kills": 20, "deaths": 12, "killAssistsGiven": 5, "headshots": 8, "damageDealt": 2400}, {"id": "p2", "name": "Player Two", "character": {"name": "Sova"}, "kills": 15, "deaths": 10, "killAssistsGiven": 9, "headshots": 4, "damageDealt": 1900}]},
+           {"id": "102", "name": "Team Bravo", "won": false, "score": 9, "players": [{"id": "q1", "name": "Player Six", "character": {"name": "Raze"}, "kills": 17, "deaths": 15, "killAssistsGiven": 3, "headshots": 6, "damageDealt": 2100}]}
+         ]},
+        {"id": "g2", "sequenceNumber": 2, "started": true, "finished": true, "forfeited": false, "paused": false, "map": {"name": "Haven"},
+         "teams": [
+           {"id": "101", "name": "Team Alpha", "won": false, "score": 11, "players": [{"id": "p1", "name": "Player One", "character": {"name": "Jett"}, "kills": 18, "deaths": 16, "killAssistsGiven": 4, "headshots": 7, "damageDealt": 2200}]},
+           {"id": "102", "name": "Team Bravo", "won": true, "score": 13, "players": [{"id": "q1", "name": "Player Six", "character": {"name": "Raze"}, "kills": 21, "deaths": 14, "killAssistsGiven": 4, "headshots": 8, "damageDealt": 2500}]}
+         ]},
+        {"id": "g3", "sequenceNumber": 3, "started": true, "finished": true, "forfeited": false, "paused": false, "map": {"name": "Bind"},
+         "teams": [
+           {"id": "101", "name": "Team Alpha", "won": true, "score": 13, "players": [{"id": "p1", "name": "Player One", "character": {"name": "Jett"}, "kills": 22, "deaths": 11, "killAssistsGiven": 3, "headshots": 9, "damageDealt": 2600}]},
+           {"id": "102", "name": "Team Bravo", "won": false, "score": 7, "players": [{"id": "q1", "name": "Player Six", "character": {"name": "Raze"}, "kills": 12, "deaths": 17, "killAssistsGiven": 2, "headshots": 4, "damageDealt": 1700}]}
+         ]}
+      ]
+    }
+  }
+}

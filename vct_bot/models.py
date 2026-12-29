@@ -77,6 +77,7 @@ class PlayerStat:
     damage_taken: int = 0
     first_kill: bool | None = None
     rounds_played: int = 0
+    net_worth: int = 0
 
     @property
     def adr(self) -> float | None:
@@ -109,6 +110,13 @@ class GameState:
     players: list[PlayerStat] = field(default_factory=list)
     game_id: str | None = None
     duration_seconds: int | None = None
+    # End-of-map economy snapshot supplied by GRID Series State (not round-by-round).
+    team1_money: int = 0
+    team2_money: int = 0
+    team1_loadout: int = 0
+    team2_loadout: int = 0
+    team1_networth: int = 0
+    team2_networth: int = 0
 
 
 @dataclass
@@ -296,6 +304,7 @@ def state_from_grid(payload: dict[str, Any], match_id: str) -> SeriesState:
                         damage_taken=int(pl.get("damageTaken") or 0),
                         first_kill=pl.get("firstKill") if isinstance(pl.get("firstKill"), bool) else None,
                         rounds_played=rounds,
+                        net_worth=int(pl.get("netWorth") or 0),
                     )
                 )
         games.append(
@@ -310,6 +319,12 @@ def state_from_grid(payload: dict[str, Any], match_id: str) -> SeriesState:
                 players=players,
                 game_id=str(raw_game.get("id") or ""),
                 duration_seconds=parse_duration_seconds(raw_game.get("duration")),
+                team1_money=int(t1.get("money") or 0),
+                team2_money=int(t2.get("money") or 0),
+                team1_loadout=int(t1.get("loadoutValue") or 0),
+                team2_loadout=int(t2.get("loadoutValue") or 0),
+                team1_networth=int(t1.get("netWorth") or 0),
+                team2_networth=int(t2.get("netWorth") or 0),
             )
         )
     return SeriesState(

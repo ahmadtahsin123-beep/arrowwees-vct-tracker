@@ -54,6 +54,8 @@ class Settings:
     discovery_back_days: int = 21
     discovery_interval_seconds: int = 900
     poll_interval_seconds: int = 60
+    dashboard_interval_seconds: int = 300
+    stats_min_maps: int = 2
     reminder_minutes: int = 15
     data_delay_minutes: int = 5
     stale_seconds: int = 600
@@ -89,6 +91,8 @@ class Settings:
             discovery_back_days=_int_env("VCT_DISCOVERY_BACK_DAYS", 21) or 21,
             discovery_interval_seconds=_int_env("VCT_DISCOVERY_INTERVAL_SECONDS", 900) or 900,
             poll_interval_seconds=_int_env("VCT_POLL_INTERVAL_SECONDS", 60) or 60,
+            dashboard_interval_seconds=_int_env("VCT_DASHBOARD_INTERVAL_SECONDS", 300) or 300,
+            stats_min_maps=_int_env("VCT_STATS_MIN_MAPS", 2) or 2,
             reminder_minutes=_int_env("VCT_REMINDER_MINUTES", 15) or 15,
             data_delay_minutes=_int_env("VCT_DATA_DELAY_MINUTES", 5) or 5,
             stale_seconds=_int_env("VCT_STALE_SECONDS", 600) or 600,

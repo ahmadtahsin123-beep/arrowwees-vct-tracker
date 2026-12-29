@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import sqlite3
 import threading
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Iterable
 
@@ -96,6 +96,12 @@ CREATE TABLE IF NOT EXISTS games (
   started INTEGER NOT NULL DEFAULT 0,
   finished INTEGER NOT NULL DEFAULT 0,
   duration_seconds INTEGER,
+  team1_money INTEGER NOT NULL DEFAULT 0,
+  team2_money INTEGER NOT NULL DEFAULT 0,
+  team1_loadout INTEGER NOT NULL DEFAULT 0,
+  team2_loadout INTEGER NOT NULL DEFAULT 0,
+  team1_networth INTEGER NOT NULL DEFAULT 0,
+  team2_networth INTEGER NOT NULL DEFAULT 0,
   updated_at TEXT NOT NULL,
   PRIMARY KEY (match_id, game_number)
 );
@@ -116,8 +122,25 @@ CREATE TABLE IF NOT EXISTS player_stats (
   damage_taken INTEGER NOT NULL DEFAULT 0,
   first_kill INTEGER,
   rounds_played INTEGER NOT NULL DEFAULT 0,
+  net_worth INTEGER NOT NULL DEFAULT 0,
   updated_at TEXT NOT NULL,
   PRIMARY KEY (match_id, game_number, player_id)
+);
+
+CREATE TABLE IF NOT EXISTS favorites (
+  user_id TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  key TEXT NOT NULL,
+  label TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL,
+  PRIMARY KEY (user_id, kind, key)
+);
+
+CREATE TABLE IF NOT EXISTS cache_entries (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL,
+  expires_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS delivery_log (
@@ -170,6 +193,13 @@ class Database:
             ("matches", "series_duration_seconds", "INTEGER"),
             ("games", "duration_seconds", "INTEGER"),
             ("player_stats", "damage_taken", "INTEGER NOT NULL DEFAULT 0"),
+            ("player_stats", "net_worth", "INTEGER NOT NULL DEFAULT 0"),
+            ("games", "team1_money", "INTEGER NOT NULL DEFAULT 0"),
+            ("games", "team2_money", "INTEGER NOT NULL DEFAULT 0"),
+            ("games", "team1_loadout", "INTEGER NOT NULL DEFAULT 0"),
+            ("games", "team2_loadout", "INTEGER NOT NULL DEFAULT 0"),
+            ("games", "team1_networth", "INTEGER NOT NULL DEFAULT 0"),
+            ("games", "team2_networth", "INTEGER NOT NULL DEFAULT 0"),
         )
         for table, column, definition in additions:
             columns = {row[1] for row in self.conn.execute(f"PRAGMA table_info({table})").fetchall()}
@@ -291,23 +321,24 @@ class Database:
         self._execute("DELETE FROM player_stats WHERE match_id=?", (state.match_id,))
         for game in state.games:
             self._execute(
-                "INSERT OR REPLACE INTO games(match_id,game_number,game_id,map_name,team1_score,team2_score,winner_team_id,started,finished,duration_seconds,updated_at) "
-                "VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                "INSERT OR REPLACE INTO games(match_id,game_number,game_id,map_name,team1_score,team2_score,winner_team_id,started,finished,duration_seconds,team1_money,team2_money,team1_loadout,team2_loadout,team1_networth,team2_networth,updated_at) "
+                "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (
                     state.match_id, game.number, game.game_id, game.map_name, game.team1_score,
                     game.team2_score, game.winner_team_id, int(game.started), int(game.finished),
-                    game.duration_seconds, now,
+                    game.duration_seconds, game.team1_money, game.team2_money, game.team1_loadout,
+                    game.team2_loadout, game.team1_networth, game.team2_networth, now,
                 ),
             )
             for p in game.players:
                 self._execute(
-                    "INSERT OR REPLACE INTO player_stats(match_id,game_number,player_id,name,team_id,team_name,agent,kills,deaths,assists,headshots,damage_dealt,damage_taken,first_kill,rounds_played,updated_at) "
-                    "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    "INSERT OR REPLACE INTO player_stats(match_id,game_number,player_id,name,team_id,team_name,agent,kills,deaths,assists,headshots,damage_dealt,damage_taken,first_kill,rounds_played,net_worth,updated_at) "
+                    "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                     (
                         state.match_id, game.number, p.player_id, p.name, p.team_id, p.team_name,
                         p.agent, p.kills, p.deaths, p.assists, p.headshots, p.damage_dealt,
                         p.damage_taken, None if p.first_kill is None else int(p.first_kill),
-                        p.rounds_played, now,
+                        p.rounds_played, p.net_worth, now,
                     ),
                 )
 
@@ -337,6 +368,7 @@ class Database:
                     damage_dealt=p["damage_dealt"], damage_taken=int(p.get("damage_taken") or 0),
                     first_kill=(None if p.get("first_kill") is None else bool(p["first_kill"])),
                     rounds_played=p["rounds_played"],
+                    net_worth=int(p.get("net_worth") or 0),
                 )
                 for p in self.get_players(row["id"], g["game_number"])
             ]
@@ -347,6 +379,9 @@ class Database:
                     winner_team_id=g.get("winner_team_id"), started=bool(g["started"]),
                     finished=bool(g["finished"]), players=players, game_id=g.get("game_id"),
                     duration_seconds=g.get("duration_seconds"),
+                    team1_money=int(g.get("team1_money") or 0), team2_money=int(g.get("team2_money") or 0),
+                    team1_loadout=int(g.get("team1_loadout") or 0), team2_loadout=int(g.get("team2_loadout") or 0),
+                    team1_networth=int(g.get("team1_networth") or 0), team2_networth=int(g.get("team2_networth") or 0),
                 )
             )
         scheduled = parse_dt(row["scheduled_at"]) or utc_now()
@@ -460,3 +495,129 @@ class Database:
         return self._fetchone(
             "SELECT * FROM ingest_runs WHERE run_type=? ORDER BY id DESC LIMIT 1", (run_type,)
         )
+
+    # ---- shared expiring cache (bounded) ----------------------------------
+    CACHE_MAX_ENTRIES = 300
+
+    def cache_get(self, key: str) -> Any | None:
+        row = self._fetchone("SELECT value, expires_at FROM cache_entries WHERE key=?", (key,))
+        if not row:
+            return None
+        expires = parse_dt(row.get("expires_at"))
+        if expires and expires <= utc_now():
+            self._execute("DELETE FROM cache_entries WHERE key=?", (key,))
+            return None
+        try:
+            return json.loads(row["value"])
+        except (json.JSONDecodeError, TypeError):
+            return None
+
+    def cache_set(self, key: str, value: Any, ttl_seconds: int) -> None:
+        now = utc_now()
+        expires = now + timedelta(seconds=max(1, int(ttl_seconds)))
+        self._execute(
+            "INSERT INTO cache_entries(key,value,expires_at,updated_at) VALUES(?,?,?,?) "
+            "ON CONFLICT(key) DO UPDATE SET value=excluded.value, expires_at=excluded.expires_at, updated_at=excluded.updated_at",
+            (key, json.dumps(value, default=str), iso(expires), iso(now)),
+        )
+        self._execute("DELETE FROM cache_entries WHERE expires_at <= ?", (iso(now),))
+        count = self._fetchone("SELECT COUNT(*) AS n FROM cache_entries")["n"]
+        if count > self.CACHE_MAX_ENTRIES:
+            self._execute(
+                "DELETE FROM cache_entries WHERE key IN (SELECT key FROM cache_entries ORDER BY updated_at ASC LIMIT ?)",
+                (count - self.CACHE_MAX_ENTRIES,),
+            )
+
+    def cache_clear(self) -> int:
+        count = self.cache_count()
+        self._execute("DELETE FROM cache_entries")
+        return count
+
+    def cache_count(self) -> int:
+        row = self._fetchone("SELECT COUNT(*) AS n FROM cache_entries")
+        return int(row["n"]) if row else 0
+
+    # ---- favorites (personal watchlists) ----------------------------------
+    def add_favorite(self, user_id: str, kind: str, key: str, label: str = "") -> None:
+        self._execute(
+            "INSERT INTO favorites(user_id,kind,key,label,created_at) VALUES(?,?,?,?,?) "
+            "ON CONFLICT(user_id,kind,key) DO UPDATE SET label=excluded.label",
+            (str(user_id), kind, str(key), (label or str(key))[:120], iso(utc_now())),
+        )
+
+    def remove_favorite(self, user_id: str, kind: str, key: str) -> bool:
+        cur = self._execute(
+            "DELETE FROM favorites WHERE user_id=? AND kind=? AND key=?",
+            (str(user_id), kind, str(key)),
+        )
+        return cur.rowcount > 0
+
+    def is_favorite(self, user_id: str, kind: str, key: str) -> bool:
+        return bool(self._fetchone(
+            "SELECT 1 AS ok FROM favorites WHERE user_id=? AND kind=? AND key=?",
+            (str(user_id), kind, str(key)),
+        ))
+
+    def toggle_favorite(self, user_id: str, kind: str, key: str, label: str = "") -> bool:
+        if self.is_favorite(user_id, kind, key):
+            self.remove_favorite(user_id, kind, key)
+            return False
+        self.add_favorite(user_id, kind, key, label)
+        return True
+
+    def list_favorites(self, user_id: str) -> list[dict[str, Any]]:
+        return self._fetchall(
+            "SELECT * FROM favorites WHERE user_id=? ORDER BY kind ASC, label ASC", (str(user_id),)
+        )
+
+    def favorite_count(self) -> int:
+        row = self._fetchone("SELECT COUNT(*) AS n FROM favorites")
+        return int(row["n"]) if row else 0
+
+    # ---- analytics source rows --------------------------------------------
+    def all_stats_rows(self) -> list[dict[str, Any]]:
+        return self._fetchall(
+            """
+            SELECT m.id AS match_id, m.event_name, m.region, m.taxonomy, m.scheduled_at,
+                   m.series1, m.series2, m.team1_id, m.team1_name, m.team1_short,
+                   m.team2_id, m.team2_name, m.team2_short, m.winner_team_id, m.status,
+                   m.series_duration_seconds,
+                   g.game_number, g.map_name, g.team1_score, g.team2_score,
+                   g.winner_team_id AS map_winner_team_id, g.duration_seconds AS map_duration_seconds,
+                   p.player_id, p.name AS player_name, p.team_id AS player_team_id,
+                   p.team_name, p.agent, p.kills, p.deaths, p.assists, p.headshots,
+                   p.damage_dealt, p.damage_taken, p.first_kill, p.rounds_played, p.net_worth
+            FROM player_stats p
+            JOIN games g ON g.match_id = p.match_id AND g.game_number = p.game_number
+            JOIN matches m ON m.id = p.match_id
+            WHERE m.status = 'finished'
+            ORDER BY m.scheduled_at ASC, g.game_number ASC
+            """
+        )
+
+    def matches_for_event_name(self, name: str, limit: int = 100) -> list[dict[str, Any]]:
+        q = f"%{name.lower()}%"
+        return self._fetchall(
+            "SELECT * FROM matches WHERE lower(event_name) LIKE ? OR lower(tournament_name) LIKE ? "
+            "ORDER BY scheduled_at ASC LIMIT ?",
+            (q, q, limit),
+        )
+
+    def distinct_team_names(self, limit: int = 200) -> list[str]:
+        rows = self._fetchall(
+            "SELECT team1_name AS name FROM matches UNION SELECT team2_name FROM matches ORDER BY name LIMIT ?",
+            (limit,),
+        )
+        return [r["name"] for r in rows if r.get("name") and r["name"] != "TBD"]
+
+    def distinct_player_names(self, limit: int = 400) -> list[str]:
+        rows = self._fetchall(
+            "SELECT DISTINCT name FROM player_stats WHERE name != '' ORDER BY name LIMIT ?", (limit,)
+        )
+        return [r["name"] for r in rows if r.get("name")]
+
+    def distinct_event_names(self, limit: int = 100) -> list[str]:
+        rows = self._fetchall(
+            "SELECT DISTINCT event_name FROM matches WHERE event_name != '' ORDER BY event_name LIMIT ?", (limit,)
+        )
+        return [r["event_name"] for r in rows if r.get("event_name")]

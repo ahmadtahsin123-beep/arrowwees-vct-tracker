@@ -1,0 +1,21 @@
+{
+  "note": "Synthetic live state with an old updatedAt timestamp to test stale data handling.",
+  "data": {
+    "seriesState": {
+      "id": "9001", "version": "1.0", "format": "Best of 3", "started": true,
+      "finished": false, "forfeited": false, "valid": true,
+      "updatedAt": "2027-01-14T12:04:00Z", "startedAt": "2027-01-14T11:10:00Z",
+      "teams": [
+        {"id": "101", "name": "Team Alpha", "won": false, "score": 1},
+        {"id": "102", "name": "Team Bravo", "won": false, "score": 0}
+      ],
+      "games": [
+        {"id": "g1", "sequenceNumber": 1, "started": true, "finished": false, "forfeited": false, "paused": false, "map": {"name": "Ascent"},
+         "teams": [
+           {"id": "101", "name": "Team Alpha", "won": false, "score": 4, "players": [{"id": "p1", "name": "Player One", "character": {"name": "Jett"}, "kills": 4, "deaths": 2, "killAssistsGiven": 1, "headshots": 2, "damageDealt": 500}]},
+           {"id": "102", "name": "Team Bravo", "won": false, "score": 2, "players": [{"id": "q1", "name": "Player Six", "character": {"name": "Raze"}, "kills": 2, "deaths": 4, "killAssistsGiven": 1, "headshots": 1, "damageDealt": 300}]}
+         ]}
+      ]
+    }
+  }
+}

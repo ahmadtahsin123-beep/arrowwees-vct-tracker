@@ -11,6 +11,7 @@ from .competitions import CompetitionFilter
 from .config import Settings
 from .database import Database
 from .grid_client import GridClient
+from .platform import PlatformService
 from .service import VCTService
 
 
@@ -44,7 +45,10 @@ async def run_bot(settings: Settings) -> None:
         raise SystemExit("Missing required environment variables: " + ", ".join(missing))
     db = Database(settings.db_path)
     grid = GridClient(settings.grid_api_key or "")
-    bot = VCTBot(settings, db, VCTService(db, grid, CompetitionFilter(), settings))
+    competition_filter = CompetitionFilter()
+    service = VCTService(db, grid, competition_filter, settings)
+    platform_service = PlatformService(db, grid, settings, competition_filter)
+    bot = VCTBot(settings, db, service, platform_service)
     try:
         await bot.start(settings.discord_token or "")
     finally:
@@ -72,6 +76,8 @@ def main() -> None:
                 "discord_token_configured": bool(settings.discord_token),
                 "db_path": str(settings.db_path),
                 "competition_filter_loaded": CompetitionFilter().data.get("version"),
+                "dashboard_interval_seconds": settings.dashboard_interval_seconds,
+                "stats_min_maps": settings.stats_min_maps,
             }
             print(json.dumps(data, indent=2))
         finally:

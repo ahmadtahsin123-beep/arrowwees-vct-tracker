@@ -1,0 +1,407 @@
+from __future__ import annotations
+
+import copy
+import json
+import tempfile
+import unittest
+from collections import Counter
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+from vct_bot import analytics, panels
+from vct_bot.competitions import CompetitionFilter
+from vct_bot.config import Settings
+from vct_bot.database import Database
+from vct_bot.grid_client import GridStatus
+from vct_bot.models import iso, match_from_central_node, state_from_grid, utc_now
+from vct_bot.platform import PlatformService, base_event_name, event_match_key
+from vct_bot.render import render_scorecard
+from vct_bot.service import VCTService
+
+FIXTURES = Path(__file__).resolve().parent / "fixtures"
+
+
+def load_fixture(name: str):
+    return json.loads((FIXTURES / name).read_text(encoding="utf-8"))
+
+
+def utc(y, m, d, hh=0, mm=0, ss=0):
+    return datetime(y, m, d, hh, mm, ss, tzinfo=timezone.utc)
+
+
+class FakeGrid:
+    def __init__(self):
+        self.status = GridStatus()
+        self.calls: Counter[str] = Counter()
+        self.nodes = copy.deepcopy(load_fixture("central_series.json")["series"])
+        self.states = {
+            "9001": copy.deepcopy(load_fixture("series_state_final.json")),
+        }
+        self.teams = [
+            {"id": "101", "name": "Team Alpha", "nameShortened": "ALP", "logoUrl": "https://cdn.example/alpha.png",
+             "colorPrimary": "#ffffff", "colorSecondary": "#000000", "updatedAt": "2027-01-01T00:00:00Z"},
+        ]
+        self.players = [
+            {"id": "p1", "nickname": "Player One", "team_id": "101", "team_name": "Team Alpha", "team_short": "ALP", "roles": []},
+        ]
+        self.roster = {
+            "total": 2,
+            "players": [
+                {"id": "p1", "nickname": "Player One", "team_id": "101", "team_name": "Team Alpha", "roles": []},
+                {"id": "p2", "nickname": "Player Two", "team_id": "101", "team_name": "Team Alpha", "roles": []},
+            ],
+        }
+        self.tournaments = [
+            {"id": "838446", "name": "VCT Americas - Kickoff", "short_name": "Kickoff",
+             "start_date": "2027-01-14", "end_date": "2027-02-08", "prize_pool": 0.0,
+             "teams": [{"id": "101", "name": "Team Alpha", "short": "ALP"}],
+             "children": [{"id": "838447", "name": "VCT Americas - Kickoff (Knockouts: Knockouts)", "short": "Knockouts"}]},
+            {"id": "838447", "name": "VCT Americas - Kickoff (Knockouts: Knockouts)", "short_name": "Knockouts",
+             "start_date": "2027-01-14", "end_date": "2027-02-08", "prize_pool": 0.0,
+             "teams": [], "children": []},
+            {"id": "900001", "name": "Europe - Europe Open Qualifier 1", "short_name": "Open Qualifier 1",
+             "start_date": "2027-01-14", "end_date": "2027-01-17", "prize_pool": 0.0, "teams": [], "children": []},
+            {"id": "900002", "name": "Masters Old Event 2020", "short_name": "Old",
+             "start_date": "2020-01-01", "end_date": "2020-01-10", "prize_pool": 0.0, "teams": [], "children": []},
+        ]
+        self.tournament_series = [
+            {"id": "990001", "scheduled_at": "2027-01-20T18:00:00Z", "event_name": "Knockouts",
+             "tournament_name": "VCT Americas - Kickoff (Knockouts: Knockouts)", "tournament_id": "838447",
+             "format_short": "Bo3", "format_name": "Best of 3",
+             "team1": {"id": "101", "name": "Team Alpha", "short": "ALP", "logo": None},
+             "team2": {"id": "102", "name": "Team Bravo", "short": "BRV", "logo": None}},
+        ]
+
+    async def find_valorant_title_id(self):
+        return "6"
+
+    async def discover_series(self, **kwargs):
+        self.calls["discover_series"] += 1
+        return [match_from_central_node(n) for n in self.nodes], []
+
+    async def get_series_state(self, series_id: str):
+        self.calls["get_series_state"] += 1
+        raw = self.states.get(series_id)
+        if raw is None:
+            raise RuntimeError("series state unavailable in fake")
+        return state_from_grid(raw, series_id)
+
+    async def search_teams(self, name: str, first: int = 10):
+        self.calls["search_teams"] += 1
+        q = name.lower()
+        return [t for t in self.teams if q in t["name"].lower() or q in t["nameShortened"].lower()][:first]
+
+    async def get_team(self, team_id: str):
+        self.calls["get_team"] += 1
+        return next((t for t in self.teams if t["id"] == str(team_id)), None)
+
+    async def get_roster(self, team_id: str, first: int = 50):
+        self.calls["get_roster"] += 1
+        return copy.deepcopy(self.roster) if str(team_id) == "101" else {"total": 0, "players": []}
+
+    async def search_players(self, nickname: str, first: int = 10):
+        self.calls["search_players"] += 1
+        q = nickname.lower()
+        return [p for p in self.players if q in p["nickname"].lower()][:first]
+
+    async def get_player(self, player_id: str):
+        self.calls["get_player"] += 1
+        return next((copy.deepcopy(p) for p in self.players if p["id"] == str(player_id)), None)
+
+    async def search_tournaments(self, name: str, first: int = 30):
+        self.calls["search_tournaments"] += 1
+        q = name.lower()
+        return [copy.deepcopy(t) for t in self.tournaments if q in t["name"].lower()][:first]
+
+    async def list_tournaments(self, start_gte: str, first: int = 50):
+        self.calls["list_tournaments"] += 1
+        return [copy.deepcopy(t) for t in self.tournaments if (t.get("start_date") or "") >= start_gte][:first]
+
+    async def get_tournament_series(self, tournament_name: str, start_gte: str, start_lte: str, first: int = 50):
+        self.calls["get_tournament_series"] += 1
+        q = tournament_name.lower()
+        return [copy.deepcopy(s) for s in self.tournament_series if q in s["tournament_name"].lower()][:first]
+
+
+class PlatformTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.db_path = Path(self.tmp.name) / "platform.sqlite3"
+        self.db = Database(self.db_path)
+        self.settings = Settings(
+            guild_id=1, channel_id=555, alerts_role_id=888, db_path=self.db_path,
+            reminder_minutes=15, data_delay_minutes=5, stale_seconds=600, discovery_days=10,
+            stats_min_maps=2,
+        )
+        self.grid = FakeGrid()
+        self.service = VCTService(self.db, self.grid, CompetitionFilter(), self.settings)
+        self.platform = PlatformService(self.db, self.grid, self.settings, CompetitionFilter())
+        await self.service.sync_schedule(utc(2027, 1, 14, 10))
+        await self.service.poll_match("9001", utc(2027, 1, 14, 13, 45))
+
+    async def asyncTearDown(self):
+        self.db.close()
+        self.tmp.cleanup()
+
+    async def test_power_ranking_team_profile_cache_and_roster(self):
+        rankings = self.platform.rankings("World")
+        self.assertEqual(rankings["label"], "ARROWWEE'S POWER RANKING")
+        self.assertIn("Not an official", rankings["note"])
+        names = [r["name"] for r in rankings["rows"]]
+        self.assertEqual(names[0], "Team Alpha")
+        self.assertIn("Team Bravo", names)
+        alpha = rankings["rows"][0]
+        self.assertEqual(alpha["rank"], 1)
+        self.assertGreater(alpha["rating"], 1000)
+        self.assertEqual((alpha["wins"], alpha["losses"]), (1, 0))
+        regional = self.platform.rankings("EMEA")
+        self.assertEqual(regional["rows"], [])
+
+        profile = await self.platform.get_team_data("Team Alpha")
+        self.assertIsNotNone(profile)
+        self.assertEqual(profile["wins"], 1)
+        self.assertEqual(profile["losses"], 0)
+        self.assertEqual(profile["map_stats"]["Ascent"]["wins"], 1)
+        self.assertEqual(profile["map_stats"]["Haven"]["losses"], 1)
+        self.assertEqual(profile["logo"], "https://cdn.example/alpha.png")
+        self.assertEqual(profile["rank"], 1)
+        self.assertEqual([p["name"] for p in profile["players"]], ["Player One", "Player Two"])
+
+        # Second team search is served from the SQLite cache, not GRID.
+        first = await self.platform.search_teams("Team")
+        calls = self.grid.calls["search_teams"]
+        second = await self.platform.search_teams("Team")
+        self.assertEqual(self.grid.calls["search_teams"], calls)
+        self.assertEqual(first, second)
+
+        roster = await self.platform.get_roster(profile["id"])
+        self.assertTrue(roster["available"])
+        self.assertEqual(roster["total"], 2)
+        roster_calls = self.grid.calls["get_roster"]
+        roster2 = await self.platform.get_roster(profile["id"])
+        self.assertEqual(self.grid.calls["get_roster"], roster_calls)
+        self.assertEqual(roster2["players"][0]["nickname"], "Player One")
+
+    async def test_player_profile_stats_explorer_and_comparisons(self):
+        player = await self.platform.get_player_data("Player One")
+        self.assertIsNotNone(player)
+        self.assertEqual(player["metrics"]["maps"], 3)
+        self.assertGreater(player["metrics"]["kills"], 0)
+        self.assertIsNotNone(player["metrics"]["adr"])
+        self.assertEqual(player["current_team"], "Team Alpha")
+        self.assertIn("Jett", [a["agent"] for a in player["agents"]])
+        self.assertGreaterEqual(len(player["recent"]), 1)
+
+        result = self.platform.stats(metric="adr", min_maps=1)
+        self.assertGreaterEqual(result["total_players"], 2)
+        self.assertTrue(all(r["maps"] >= 1 for r in result["rows"]))
+        values = [r["value"] for r in result["rows"]]
+        self.assertEqual(values, sorted(values, reverse=True))
+
+        strict = self.platform.stats(metric="kd", min_maps=10)
+        self.assertEqual(strict["rows"], [])
+
+        agents = self.platform.stats(metric="agent_usage", min_maps=1)
+        self.assertTrue(agents["rows"])
+        self.assertTrue(all(r["value"] == r["maps"] for r in agents["rows"]))
+
+        players_cmp = analytics.compare_players(self.db, "Player One", "Player Six")
+        self.assertIsNotNone(players_cmp["a"])
+        self.assertIsNotNone(players_cmp["b"])
+        self.assertEqual(players_cmp["shared_matches"], ["9001"])
+
+        teams_cmp = analytics.compare_teams(self.db, "Team Alpha", "Team Bravo")
+        self.assertIsNotNone(teams_cmp["a"])
+        self.assertIsNotNone(teams_cmp["b"])
+        self.assertEqual(len(teams_cmp["head_to_head"]), 1)
+
+        local = analytics.search_local(self.db, "Alpha")
+        self.assertIn("Team Alpha", local["teams"])
+        local_players = analytics.search_local(self.db, "Player")
+        self.assertIn("Player One", local_players["players"])
+
+    async def test_event_data_upcoming_events_and_all_event_pages(self):
+        data = await self.platform.get_event_data("Americas Kickoff")
+        self.assertIsNotNone(data)
+        self.assertTrue(data["stored"])
+        self.assertIn("Americas Kickoff", data["name"])
+        self.assertEqual(data["tournament"]["id"], "838446")
+        self.assertEqual(data["standings"][0]["name"], "Team Alpha")
+        self.assertEqual(data["standings"][0]["position"], 1)
+        self.assertTrue(data["top_players"])
+        self.assertTrue(any(e["id"] == "990001" for e in data["schedule"]))
+        self.assertEqual(len(data["tournament_teams"]), 1)
+        self.assertEqual(data["region"], "Americas")
+
+        for page in panels.EVENT_PAGES:
+            card = panels.render_event_panel(data, page, streams={"regions": {"Americas": {"twitch": "https://www.twitch.tv/valorant_americas", "youtube": "https://www.youtube.com/@valorant_americas"}}})
+            self.assertTrue(card.embeds, page)
+            self.assertRegex(card.embeds[0]["title"], r"VCT Americas|Americas Kickoff")
+        bracket = panels.render_event_panel(data, "bracket")
+        self.assertIn("not available", bracket.embeds[0]["description"].lower())
+        overview = panels.render_event_panel(data, "overview")
+        self.assertIn("EVENT", overview.embeds[0]["title"].upper())
+
+        events = await self.platform.upcoming_events()
+        names = [e["name"] for e in events]
+        self.assertIn("VCT Americas - Kickoff", names)
+        self.assertNotIn("Europe - Europe Open Qualifier 1", names)
+        self.assertNotIn("Masters Old Event 2020", names)
+        self.assertEqual(names.count("VCT Americas - Kickoff"), 1)
+        kickoff = next(e for e in events if e["name"] == "VCT Americas - Kickoff")
+        self.assertEqual(kickoff["region"], "Americas")
+
+        self.assertEqual(base_event_name("VCT Americas - Kickoff (Knockouts: Knockouts)"), "VCT Americas - Kickoff")
+        self.assertEqual(event_match_key("VCT Americas Kickoff"), event_match_key("VCT Americas - Kickoff"))
+
+    async def test_dashboard_and_all_panel_renderers(self):
+        data = await self.platform.dashboard_data()
+        card = panels.render_dashboard(data, refresh_seconds=300)
+        desc = card.embeds[0]["description"]
+        for section in ("LIVE NOW", "UPCOMING MATCHES", "UPCOMING EVENTS", "RECENT RESULTS"):
+            self.assertIn(section, desc)
+        self.assertIn("Team Alpha", desc)
+        self.assertIn("VCT Americas - Kickoff", desc)
+        nav_ids = {b.custom_id for b in card.buttons}
+        for target in ("live", "upcoming", "events", "rankings", "stats", "teams", "players", "search", "results"):
+            self.assertIn(f"vct:nav:{target}", nav_ids)
+        empty = panels.render_dashboard({"now": utc_now()})
+        empty_desc = empty.embeds[0]["description"]
+        self.assertIn("No live approved major VCT matches right now.", empty_desc)
+        self.assertIn("No completed matches stored yet.", empty_desc)
+
+        upcoming_rows = self.db.list_match_rows(statuses=("upcoming",), limit=10)
+        live_list = panels.render_match_list([], "live")
+        self.assertIn("No live", live_list.embeds[0]["description"])
+        upcoming = panels.render_match_list(upcoming_rows, "upcoming")
+        self.assertTrue(upcoming.selects)
+        self.assertEqual(upcoming.selects[0].custom_id, "vct:pick:match")
+        results = panels.render_match_list(self.db.recent_results(limit=5), "results")
+        self.assertIn("Team Alpha", results.embeds[0]["description"])
+        schedule = panels.render_match_list(upcoming_rows, "schedule")
+        self.assertTrue(schedule.selects)
+
+        events = await self.platform.upcoming_events()
+        ev_panel = panels.render_events_panel(events)
+        self.assertEqual(ev_panel.selects[0].custom_id, "vct:pick:event")
+        self.assertIn("Kickoff", ev_panel.embeds[0]["description"])
+
+        rankings_panel = panels.render_rankings_panel(self.platform.rankings("World"))
+        self.assertIn("ARROWWEE", rankings_panel.embeds[0]["title"])
+        self.assertEqual(rankings_panel.selects[0].custom_id, "vct:rank:region")
+
+        team = await self.platform.get_team_data("Team Alpha")
+        roster = await self.platform.get_roster(team["id"])
+        for page in panels.TEAM_PAGES:
+            team_card = panels.render_team_panel(team, page, roster=roster)
+            self.assertTrue(team_card.embeds)
+            labels = [b.label for b in team_card.buttons]
+            self.assertTrue(any("Follow Team" in label for label in labels), labels)
+            self.assertIn("Compare", labels)
+            self.assertIn("Roster", labels)
+            self.assertNotIn("| Player |", team_card.embeds[0]["description"])
+        following = panels.render_team_panel(team, "overview", is_favorite=True)
+        self.assertTrue(any("Following" in b.label for b in following.buttons))
+        missing_roster = panels.render_team_panel(team, "roster", roster={"available": False, "reason": "GRID unavailable"})
+        self.assertIn("GRID unavailable", missing_roster.embeds[0]["description"])
+
+        player = await self.platform.get_player_data("Player One")
+        for page in panels.PLAYER_PAGES:
+            p_card = panels.render_player_panel(player, page)
+            self.assertTrue(p_card.embeds)
+            self.assertTrue(any("Follow Player" in b.label for b in p_card.buttons), page)
+        fav_player = panels.render_player_panel(player, "overview", is_favorite=True)
+        self.assertTrue(any("Following" in b.label for b in fav_player.buttons))
+
+        stats = self.platform.stats(metric="adr", min_maps=1)
+        stats_panel = panels.render_stats_panel(stats)
+        self.assertIn("STATISTICS EXPLORER", stats_panel.embeds[0]["title"])
+        self.assertIn("not provided by GRID", " ".join(f["value"] for f in stats_panel.embeds[0]["fields"]))
+
+        teams_cmp = panels.render_compare_teams_panel(analytics.compare_teams(self.db, "Team Alpha", "Team Bravo"))
+        self.assertIn("TEAM COMPARISON", teams_cmp.embeds[0]["title"])
+        players_cmp = panels.render_compare_players_panel(analytics.compare_players(self.db, "Player One", "Player Six"))
+        self.assertIn("PLAYER COMPARISON", players_cmp.embeds[0]["title"])
+
+        favs = panels.render_favorites_panel([])
+        self.assertIn("no favorites yet", favs.embeds[0]["description"].lower())
+        self.db.add_favorite("u1", "team", "101", "Team Alpha")
+        favs2 = panels.render_favorites_panel(self.db.list_favorites("u1"))
+        self.assertIn("Team Alpha", favs2.embeds[0]["description"])
+        self.assertEqual(favs2.selects[0].custom_id, "vct:fav:remove")
+
+        search = panels.render_search_panel(await self.platform.search("Alpha"))
+        self.assertIn("Team Alpha", search.embeds[0]["description"])
+        self.assertTrue(any(s.custom_id == "vct:pick:team" for s in search.selects))
+
+    async def test_cache_expiry_bound_and_favorites(self):
+        self.db.cache_set("k1", {"v": 1}, 60)
+        self.assertEqual(self.db.cache_get("k1"), {"v": 1})
+        self.db._execute("UPDATE cache_entries SET expires_at=? WHERE key=?", (iso(utc_now() - timedelta(seconds=5)), "k1"))
+        self.assertIsNone(self.db.cache_get("k1"))
+        self.assertEqual(self.db.cache_count(), 0)
+
+        for i in range(Database.CACHE_MAX_ENTRIES + 12):
+            self.db.cache_set(f"bulk:{i}", i, 600)
+        self.assertLessEqual(self.db.cache_count(), Database.CACHE_MAX_ENTRIES)
+        cleared = self.db.cache_clear()
+        self.assertGreaterEqual(cleared, Database.CACHE_MAX_ENTRIES)
+        self.assertEqual(self.db.cache_count(), 0)
+
+        self.assertFalse(self.db.is_favorite("u9", "team", "101"))
+        self.assertTrue(self.db.toggle_favorite("u9", "team", "101", "Team Alpha"))
+        self.assertTrue(self.db.is_favorite("u9", "team", "101"))
+        self.assertEqual(self.db.list_favorites("u9")[0]["label"], "Team Alpha")
+        self.assertFalse(self.db.toggle_favorite("u9", "team", "101", "Team Alpha"))
+        self.assertFalse(self.db.is_favorite("u9", "team", "101"))
+        self.db.add_favorite("u9", "player", "p1", "Player One")
+        self.assertTrue(self.db.remove_favorite("u9", "player", "p1"))
+        self.assertEqual(self.db.list_favorites("u9"), [])
+
+    async def test_economy_fields_persist_and_render(self):
+        raw = copy.deepcopy(load_fixture("series_state_final.json"))
+        state_raw = raw["data"]["seriesState"]
+        for game in state_raw["games"]:
+            game["teams"][0]["money"] = 850
+            game["teams"][0]["loadoutValue"] = 4450
+            game["teams"][0]["netWorth"] = 5300
+            game["teams"][1]["money"] = 20650
+            game["teams"][1]["loadoutValue"] = 13750
+            game["teams"][1]["netWorth"] = 34400
+            for t in game["teams"]:
+                for idx, p in enumerate(t.get("players") or []):
+                    p["netWorth"] = 1000 + idx * 100
+        state = state_from_grid(raw, "9001")
+        self.db.save_series_state(state)
+        match = self.db.load_match("9001")
+        game = match.games[0]
+        self.assertEqual(game.team1_money, 850)
+        self.assertEqual(game.team2_loadout, 13750)
+        self.assertEqual(game.team2_networth, 34400)
+        self.assertTrue(any(p.net_worth > 0 for p in game.players))
+        card = render_scorecard(match, game_number=1, page="economy")
+        self.assertIn("End-of-map economy snapshot", card.embeds[0]["description"])
+        econ_text = "\n".join(f["name"] + "\n" + f["value"] for f in card.embeds[0].get("fields") or [])
+        self.assertIn("Money 850", econ_text)
+        self.assertIn("Net worth 34400", econ_text)
+        self.assertIn("Player One", econ_text)
+        card2 = render_scorecard(match, game_number=1, page="overview")
+        self.assertIn("MATCH OVERVIEW", card2.embeds[0]["title"])
+
+    async def test_platform_without_grid_degrades_gracefully(self):
+        offline = PlatformService(self.db, None, self.settings, CompetitionFilter())
+        team = await offline.get_team_data("Team Alpha")
+        self.assertIsNotNone(team)
+        self.assertEqual(team["wins"], 1)
+        roster = await offline.get_roster("101")
+        self.assertFalse(roster["available"])
+        self.assertIn("GRID", roster["reason"])
+        events = await offline.upcoming_events()
+        self.assertTrue(events)  # falls back to stored upcoming matches
+        player = await offline.get_player_data("Player One")
+        self.assertEqual(player["metrics"]["maps"], 3)
+        self.assertIsNone(player.get("grid"))
+
+
+if __name__ == "__main__":
+    unittest.main()

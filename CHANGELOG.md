@@ -1,4 +1,36 @@
-# Changelog — ArrowWee's VCT Live Centre
+# Changelog — ArrowWee's VCT Tracker
+
+## 2026-12-29 — VCT Tracker 2.0 platform upgrade
+
+- New `analytics.py`: ArrowWee's Power Ranking (start 1000, K=24 Elo-like;
+  proprietary, not official), team/player profiles, stats explorer, event
+  overview and derived standings, compare teams/players, filter options.
+- New `platform.py`: cached GRID profile layer (team, roster, player, event,
+  event schedule, upcoming events, dashboard data), favicon-free bounded
+  cache via SQLite `cache_entries` (max 300 entries, TTL).
+- Database: added `favorites` table, `cache_entries` table, migration for
+  economy columns on `games` and `net_worth` on `player_stats`.
+- GRID queries/client: team search/by-id, roster, player search/by-id,
+  tournament search/date/by-id/series-by-name, economy fields in Series State.
+  Never requests permission-denied fields.
+- UI rewrite: removed Markdown pipe tables; structured scorecard pages
+  (Map, Summary, Performance, Economy, Overview), one field per player,
+  raw GRID headshot count instead of invalid HS%.
+- New commands: `/vct home|events|team|player|event|rankings|stats|compare|favorites|alerts|search`, plus admin `configure|health|cache`.
+  Existing commands and admin commands remain compatible.
+- Persistent dashboard message in `#vct-live-centre`, edited in place with
+  hash check; configurable interval (`VCT_DASHBOARD_INTERVAL_SECONDS`) and
+  stats sample size (`VCT_STATS_MIN_MAPS`).
+- Alerts, reminders and persistent match cards preserved.
+- Tests: 16 passed, 13 subtests passed (`tests/test_core.py`,
+  `tests/test_platform.py`).
+- Live GRID checks passed for 2027 Kickoff events, event schedule, LOUD team
+  and roster, and Jamppi player profile.
+- Docs: `research/`, `architecture/`, `features/`, `testing/` added; README
+  updated.
+- Limitations: no official rankings, ACS, KAST, Rating, headshot-kill %,
+  round logs, clutches, brackets or round economy on GRID Open Access. VLR.gg
+  is not scraped. Personalized DM alerts are not implemented.
 
 ## 2026-12-25 — production verification & fixes
 
@@ -37,7 +69,6 @@
 - `bd0e7b0`: initial VCT Live Centre bot (discovery, reminders, polling,
   scoreboards/scorecards, alert panel, admin commands).
 
-
 ## 2026-12-26 — key rotation, fresh-key verification, deploy still pending
 
 - `24eaf42` (pushed): restore `... on GamePlayerStateValorant { headshots damageDealt damageTaken }` in `SERIES_STATE_QUERY`; real Series State test on `3024729` passes locally with ADR/HS% and maps.
@@ -45,7 +76,6 @@
 - Production restarted on env save: running `38d7460`, Gateway connected, 62 approved matches updated, 0 errors.
 - Alert roles set `mentionable=true` (permissions stay `0`).
 - `/vct status` live: Series State success still `never`; deploy `24eaf42` blocked by free daily deploy quota (next in about 18 hours from 2026-12-26 01:20 IST).
-
 
 ## 2026-12-26 — extra GRID scorecard fields
 

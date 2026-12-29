@@ -1,101 +1,111 @@
-# ArrowWee's VCT Live Centre
+# ArrowWee's VCT Tracker 2.0
 
-Automated VALORANT Champions Tour tracking inside the ArrowWee's Discord
-server: official schedule discovery from GRID Open Access, 15-minute match
-reminders to self-selected alert roles, persistent scoreboard messages in
-`#vct-live-centre`, and interactive player scorecards.
+Interactive VALORANT esports platform inside Discord, powered by GRID Open
+Access (Central Data + Series State) and SQLite, hosted on FadeHost.
 
-## Status at a glance (2026-12-26)
+It keeps the original production behaviour: approved VCT schedule discovery,
+15-minute reminders to self-selected alert roles, persistent match cards edited
+in place, historical results, and a verified official-stream list.
 
-- Production bot (FadeHost, free plan): **running commit `38d7460`**,
-  online and connected to the Discord Gateway after the GRID key rotation.
-- Latest pushed code fix: **`24eaf42`**; latest docs commit: **`5eefa7b`** — both awaiting a FadeHost redeploy.
-  The free plan allows 3 deploys per day; all 3 were used on 2026-12-25,
-  so the next deploy is available about 18 hours after 2026-12-26 01:20 IST
-  (about 2026-12-26 19:20 IST / 13:50 UTC). It contains the fixed Series
-  State query with the VALORANT player stat fragment.
-- GRID Central Data (schedules): working. `/vct status` in production shows
-  62 approved matches stored: 34 upcoming, 28 postponed, 0 live, 0 finished.
-- GRID Series State: **local real-API test passes** on past series
-  `3024729` with the current key and `24eaf42` (teams, maps, player
-  ADR/HS%/K/D). Production `/vct status` still shows `never succeeded`
-  because `24eaf42` is not deployed yet. After the redeploy, run
-  `/vct admin sync` and check `/vct status` for a Series State success time.
-- GRID API key: both keys that were shared in chat were regenerated and
-  revoked. The current key exists only in local `.env` and FadeHost env.
-- Alert roles: all five are non-permission (`permissions=0`) and now
-  `mentionable=true`, so the bot can ping them without `mention_everyone`.
-  Self-select panel is in `#vct-live-centre`.
+## What is new in 2.0
 
-See `production_test_report.md` and `final_completion_report.md` for the
-full verified/blocked breakdown.
+- **Dashboard:** one persistent message in `#vct-live-centre` with Live,
+  Upcoming, Upcoming Events, Recent Results and quick-nav buttons.
+- **Match centre:** structured scorecard pages (Map, Summary, Performance,
+  Economy, Overview), map select, Prev/Next map. No Markdown pipe tables.
+- **Team profiles:** `/vct team` with Overview, Upcoming, Previous, Roster
+  (GRID linked roster), Performance, Map Stats, Player Stats, Compare, Follow.
+- **Player profiles:** `/vct player` with Overview, Recent, Performance, Agent
+  Pool, Maps, Teams, Events, Compare, Follow.
+- **Event centre:** `/vct events`, `/vct event` with Overview, Schedule,
+  Bracket (limited), Standings (derived), Teams, Results, Statistics,
+  Broadcasts.
+- **Rankings:** `/vct rankings` with World and regional filters using
+  **ARROWWEE'S POWER RANKING** (proprietary, not official).
+- **Statistics explorer:** `/vct stats` with metric, region, map, agent and
+  period filters and a minimum sample size.
+- **Compare:** `/vct compare` for teams or players.
+- **Search and favorites:** `/vct search`, follow teams/players, `/vct favorites`.
+- **Alerts:** existing role panel plus `/vct alerts`; admin `health`,
+  `configure` and `cache` commands.
+- **Cache:** bounded SQLite cache (max 300 entries, TTL) and cached GRID
+  profiles for on-demand panels.
 
 ## Commands
 
-User commands (ephemeral):
+Member commands (`/vct ...`):
 
-- `/vct status` — GRID connection, last Central/Series successes, discovery
-  freshness, stored-match counts, stale-live count.
-- `/vct live` — currently live approved major VCT matches.
-- `/vct upcoming` — next stored upcoming major matches (IST + UTC).
-- `/vct results` — recently completed matches (persisted history).
-- `/vct schedule` — upcoming fixtures grouped by event.
-- `/vct team <name>` — a team's stored matches and results.
-- `/vct match <series_id>` — detailed scorecard (interactive view).
+| Command | Purpose |
+|---|---|
+| `home` | Main dashboard panel |
+| `live` | Live approved matches |
+| `upcoming` | Next upcoming matches |
+| `results` | Recent completed matches |
+| `schedule` | Upcoming fixtures |
+| `events` | Upcoming VCT events |
+| `match <id>` | Interactive scorecard (autocomplete) |
+| `team <team>` | Team profile (autocomplete) |
+| `player <name>` | Player profile (autocomplete) |
+| `event <name>` | Event centre (autocomplete) |
+| `rankings [region]` | Power rankings |
+| `stats` | Statistics explorer |
+| `compare` | Team or player comparison |
+| `favorites` | Followed teams/players |
+| `alerts` | Alert role picker |
+| `search <query>` | Search stored and cached GRID entries |
+| `status` | GRID connection and store status |
 
-Admin commands (Manage Server):
+Admin commands (`/vct admin ...`, Manage Server): `configure`, `cache`,
+`health`, `status`, `alerts`, `set-channel`, `set-alerts-role`,
+`allow-event`, `block-event`, `set-vlr`, `cancel`, `setup-alerts`, `sync`,
+`poll`.
 
-- `/vct admin sync` — run official schedule discovery now.
-- `/vct admin poll` — poll active match states + send due reminders now.
-- `/vct admin set-channel`, `/vct admin set-alerts-role`,
-  `/vct admin setup-alerts` — channel and alert-role panel setup.
-- `/vct admin allow-event` / `block-event` — filter overrides.
-- `/vct admin cancel` — cancel a match and skip its reminder.
-- `/vct admin set-vlr` — save an admin-verified VLR.gg match URL.
+## Data source and limits
 
-## How it works
+GRID Open Access is the only match data source; live data is delayed about
+5 minutes and the panel shows the last GRID update time. VLR.gg is an interface
+reference only: there is no scraping or automated VLR access. GRID Open Access
+does not provide ACS, KAST, Rating, headshot-kill %, first deaths, clutches,
+round-by-round economy, brackets, official standings or official team
+rankings. Those fields are not invented; panels say when they are unavailable.
+See `research/data_capabilities.md` for verified fields.
 
-1. **Discovery (every 15 min):** GRID Central Data (`api-op.grid.gg`) for
-   VALORANT series in a rolling window (21 days back, 45 days forward by
-   default; production env currently widens the back window to 90 days for
-   historical backfill). Series are approved only if the tournament matches
-   the editable allowlist in `config/competitions.json` (official VCT
-   include + phase patterns, minus exclusions such as Challengers,
-   Game Changers, Premier, Esports World Cup).
-2. **Reminders:** one pending reminder per future match, due 15 minutes
-   before the official start; sent to the regional alert role(s) members
-   self-selected in `#vct-live-centre`. Duplicates are prevented by the
-   reminders table status transitions.
-3. **Polling (every 60 s):** matches inside the live window are polled via
-   the Series State API; the persistent channel message is edited in place
-   (UPCOMING → LIVE → FINAL). Historical messages are never deleted.
-4. **Silent backfill:** past-due approved matches are resolved via Series
-   State without posting channel messages, so `/vct results` and history
-   are correct without flooding the channel.
+## Documentation
+
+- `research/` — VLR analysis, feature comparison, GRID data capabilities.
+- `architecture/` — platform architecture, data layer, cache, UI framework.
+- `features/` — match, team, player, event, rankings, statistics,
+  personalization.
+- `testing/` — unit, GRID integration, Discord interaction, production report.
+- `operations_runbook.md`, `recovery_procedures.md`, `deployment_guide.md`,
+  `hosting_configuration.md`, `api_configuration.md`, `database_schema.md`.
+
+## Configuration
+
+Environment variables (see `.env.example`; never commit real values):
+
+`DISCORD_TOKEN`, `GRID_API_KEY`, `DISCORD_GUILD_ID`, `VCT_CHANNEL_ID`,
+`VCT_ALERTS_ROLE_ID`, `VCT_AMERICAS_ALERTS_ROLE_ID`,
+`VCT_EMEA_ALERTS_ROLE_ID`, `VCT_PACIFIC_ALERTS_ROLE_ID`,
+`VCT_CHINA_ALERTS_ROLE_ID`, `VCT_DB_PATH`, `VCT_DISCOVERY_DAYS`,
+`VCT_DISCOVERY_BACK_DAYS`, `VCT_DISCOVERY_INTERVAL_SECONDS`,
+`VCT_POLL_INTERVAL_SECONDS`, `VCT_REMINDER_MINUTES`,
+`VCT_DATA_DELAY_MINUTES`, `VCT_STALE_SECONDS`, `VCT_LOG_LEVEL`,
+`VCT_DASHBOARD_INTERVAL_SECONDS` (default 300, min 120),
+`VCT_STATS_MIN_MAPS` (default 2).
+
+## Local checks
+
+```
+python -m pytest -q tests
+python -m py_compile main.py vct_bot/*.py
+```
 
 ## Layout
 
 - `main.py` — entry point.
-- `vct_bot/` — bot, GRID client, queries, service, database, rendering,
-  competition filter, config.
-- `config/` — `competitions.json` (filter), `streams.json` (verified
-  official broadcast links), `guild.json` (guild/channel/role IDs).
+- `vct_bot/` — bot, GRID client, queries, service, database, render, panels,
+  views, analytics, platform, config, competitions.
+- `config/` — competition filter, official stream links, guild IDs.
+- `tests/` — unit and platform tests.
 - `data/vct_tracker.sqlite3` — production database on FadeHost (WAL mode).
-
-## Configuration
-
-Environment variables (never commit real values; see `.env.example`):
-`DISCORD_TOKEN`, `GRID_API_KEY`, `DISCORD_GUILD_ID`, `VCT_CHANNEL_ID`,
-`VCT_ALERTS_ROLE_ID`, `VCT_AMERICAS_ALERTS_ROLE_ID`, `VCT_EMEA_ALERTS_ROLE_ID`,
-`VCT_PACIFIC_ALERTS_ROLE_ID`, `VCT_CHINA_ALERTS_ROLE_ID`, `VCT_DB_PATH`,
-`VCT_DISCOVERY_DAYS`, `VCT_DISCOVERY_BACK_DAYS`,
-`VCT_DISCOVERY_INTERVAL_SECONDS`, `VCT_POLL_INTERVAL_SECONDS`,
-`VCT_REMINDER_MINUTES`, `VCT_DATA_DELAY_MINUTES`, `VCT_STALE_SECONDS`,
-`VCT_LOG_LEVEL`.
-
-## Operations
-
-See `operations_runbook.md` (daily checks, incidents), `recovery_procedures.md`
-(restarts, rollback, DB safety), `deployment_guide.md` (GitHub → FadeHost),
-`hosting_configuration.md` (FadeHost specifics), `api_configuration.md`
-(GRID access), `discord_application_setup.md`, and `database_schema.md`.

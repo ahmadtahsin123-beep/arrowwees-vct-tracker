@@ -1,0 +1,98 @@
+{
+  "note": "Synthetic fixture data for parser and scheduler tests. Not real match results.",
+  "titles": [{"id": "21", "name": "VALORANT", "nameShortened": "VAL"}],
+  "series": [
+    {
+      "id": "9001",
+      "startTimeScheduled": "2027-01-14T18:00:00Z",
+      "updatedAt": "2027-01-10T10:00:00Z",
+      "format": {"name": "Best of 3", "nameShortened": "Bo3"},
+      "title": {"id": "21", "name": "VALORANT", "nameShortened": "VAL"},
+      "tournament": {"id": "701001", "name": "Valorant Champions Tour 2027: VCT Americas Kickoff", "nameShortened": "VCT Americas Kickoff"},
+      "teams": [
+        {"baseInfo": {"id": "101", "name": "Team Alpha", "nameShortened": "ALP", "logoUrl": null}, "scoreAdvantage": 0},
+        {"baseInfo": {"id": "102", "name": "Team Bravo", "nameShortened": "BRV", "logoUrl": null}, "scoreAdvantage": 0}
+      ],
+      "streams": [{"url": "https://www.twitch.tv/valorant_americas"}]
+    },
+    {
+      "id": "9002",
+      "startTimeScheduled": "2027-01-15T17:00:00Z",
+      "updatedAt": "2027-01-10T10:00:00Z",
+      "format": {"name": "Best of 3", "nameShortened": "Bo3"},
+      "title": {"id": "21", "name": "VALORANT", "nameShortened": "VAL"},
+      "tournament": {"id": "701002", "name": "VCT EMEA Cup 1 2027", "nameShortened": "VCT EMEA Cup 1"},
+      "teams": [
+        {"baseInfo": {"id": "103", "name": "Team Charlie", "nameShortened": "CHR", "logoUrl": null}, "scoreAdvantage": 0},
+        {"baseInfo": {"id": "104", "name": "Team Delta", "nameShortened": "DLT", "logoUrl": null}, "scoreAdvantage": 0}
+      ],
+      "streams": []
+    },
+    {
+      "id": "9003",
+      "startTimeScheduled": "2027-01-16T14:00:00Z",
+      "updatedAt": "2027-01-10T10:00:00Z",
+      "format": {"name": "Best of 5", "nameShortened": "Bo5"},
+      "title": {"id": "21", "name": "VALORANT", "nameShortened": "VAL"},
+      "tournament": {"id": "701003", "name": "Masters Seoul 2027", "nameShortened": "Masters Seoul"},
+      "teams": [
+        {"baseInfo": {"id": "105", "name": "Team Echo", "nameShortened": "ECH", "logoUrl": null}, "scoreAdvantage": 0},
+        {"baseInfo": {"id": "106", "name": "Team Foxtrot", "nameShortened": "FOX", "logoUrl": null}, "scoreAdvantage": 0}
+      ],
+      "streams": []
+    },
+    {
+      "id": "9004",
+      "startTimeScheduled": "2027-01-17T12:00:00Z",
+      "updatedAt": "2027-01-10T10:00:00Z",
+      "format": {"name": "Best of 3", "nameShortened": "Bo3"},
+      "title": {"id": "21", "name": "VALORANT", "nameShortened": "VAL"},
+      "tournament": {"id": "701004", "name": "VCT CN Kickoff 2027", "nameShortened": "VCT CN Kickoff"},
+      "teams": [
+        {"baseInfo": {"id": "107", "name": "Team Golf", "nameShortened": "GLF", "logoUrl": null}, "scoreAdvantage": 0},
+        {"baseInfo": {"id": "108", "name": "Team Hotel", "nameShortened": "HTL", "logoUrl": null}, "scoreAdvantage": 0}
+      ],
+      "streams": []
+    },
+    {
+      "id": "9010",
+      "startTimeScheduled": "2027-01-14T10:00:00Z",
+      "updatedAt": "2027-01-10T10:00:00Z",
+      "format": {"name": "Best of 3", "nameShortened": "Bo3"},
+      "title": {"id": "21", "name": "VALORANT", "nameShortened": "VAL"},
+      "tournament": {"id": "701010", "name": "VCT Pacific Kickoff Qualifier 2027", "nameShortened": "VCT Pacific Kickoff Qualifier"},
+      "teams": [],
+      "streams": []
+    },
+    {
+      "id": "9011",
+      "startTimeScheduled": "2027-01-15T10:00:00Z",
+      "updatedAt": "2027-01-10T10:00:00Z",
+      "format": {"name": "Best of 3", "nameShortened": "Bo3"},
+      "title": {"id": "21", "name": "VALORANT", "nameShortened": "VAL"},
+      "tournament": {"id": "701011", "name": "VCT Game Changers Championship 2027", "nameShortened": "Game Changers Championship"},
+      "teams": [],
+      "streams": []
+    },
+    {
+      "id": "9012",
+      "startTimeScheduled": "2027-01-15T11:00:00Z",
+      "updatedAt": "2027-01-10T10:00:00Z",
+      "format": {"name": "Best of 3", "nameShortened": "Bo3"},
+      "title": {"id": "21", "name": "VALORANT", "nameShortened": "VAL"},
+      "tournament": {"id": "701012", "name": "VCT Americas Stage 1 Opens 2027", "nameShortened": "VCT Americas Stage 1 Opens"},
+      "teams": [],
+      "streams": []
+    },
+    {
+      "id": "9013",
+      "startTimeScheduled": "2027-01-15T12:00:00Z",
+      "updatedAt": "2027-01-10T10:00:00Z",
+      "format": {"name": "Best of 3", "nameShortened": "Bo3"},
+      "title": {"id": "21", "name": "VALORANT", "nameShortened": "VAL"},
+      "tournament": {"id": "701013", "name": "Esports World Cup 2027", "nameShortened": "EWC 2027"},
+      "teams": [],
+      "streams": []
+    }
+  ]
+}
