@@ -3,14 +3,21 @@
 Interactive VALORANT esports platform inside Discord, powered by GRID Open
 Access (Central Data + Series State) and SQLite, hosted on FadeHost.
 
-It keeps the original production behaviour: approved VCT schedule discovery,
-15-minute reminders to self-selected alert roles, persistent match cards edited
-in place, historical results, and a verified official-stream list.
+It keeps the original production behaviour: VALORANT schedule discovery from
+GRID (all VALORANT series that GRID returns: VCT majors, qualifiers, LCQ,
+Challengers, Game Changers and others), 15-minute reminders to self-selected
+alert roles, persistent match cards edited in place, historical results, and a
+verified official-stream list.
 
 ## What is new in 2.0
 
 - **Dashboard:** one persistent message in `#vct-live-centre` with Live,
   Upcoming, Upcoming Events, Recent Results and quick-nav buttons.
+- **All VALORANT coverage:** discovery uses a 45-day back / 60-day forward
+  window and accepts every VALORANT series from GRID, not only major VCT.
+  Events and matches are grouped by type (Kickoff, Masters, Qualifier,
+  Challengers, Game Changers, Other) and region (Americas, EMEA, Pacific,
+  China, International). See `features/all_valorant_coverage.md`.
 - **Match centre:** structured scorecard pages (Map, Summary, Performance,
   Economy, Overview), map select, Prev/Next map. No Markdown pipe tables.
 - **Team profiles:** `/vct team` with Overview, Upcoming, Previous, Roster
@@ -38,11 +45,11 @@ Member commands (`/vct ...`):
 | Command | Purpose |
 |---|---|
 | `home` | Main dashboard panel |
-| `live` | Live approved matches |
-| `upcoming` | Next upcoming matches |
-| `results` | Recent completed matches |
+| `live` | Live VALORANT matches |
+| `upcoming` | Next upcoming VALORANT matches |
+| `results` | Recent completed VALORANT matches |
 | `schedule` | Upcoming fixtures |
-| `events` | Upcoming VCT events |
+| `events` | Upcoming VALORANT events (grouped by type and region) |
 | `match <id>` | Interactive scorecard (autocomplete) |
 | `team <team>` | Team profile (autocomplete) |
 | `player <name>` | Player profile (autocomplete) |
@@ -75,7 +82,7 @@ See `research/data_capabilities.md` for verified fields.
 - `research/` — VLR analysis, feature comparison, GRID data capabilities.
 - `architecture/` — platform architecture, data layer, cache, UI framework.
 - `features/` — match, team, player, event, rankings, statistics,
-  personalization.
+  personalization, all VALORANT coverage.
 - `testing/` — unit, GRID integration, Discord interaction, production report.
 - `operations_runbook.md`, `recovery_procedures.md`, `deployment_guide.md`,
   `hosting_configuration.md`, `api_configuration.md`, `database_schema.md`.
@@ -87,8 +94,9 @@ Environment variables (see `.env.example`; never commit real values):
 `DISCORD_TOKEN`, `GRID_API_KEY`, `DISCORD_GUILD_ID`, `VCT_CHANNEL_ID`,
 `VCT_ALERTS_ROLE_ID`, `VCT_AMERICAS_ALERTS_ROLE_ID`,
 `VCT_EMEA_ALERTS_ROLE_ID`, `VCT_PACIFIC_ALERTS_ROLE_ID`,
-`VCT_CHINA_ALERTS_ROLE_ID`, `VCT_DB_PATH`, `VCT_DISCOVERY_DAYS`,
-`VCT_DISCOVERY_BACK_DAYS`, `VCT_DISCOVERY_INTERVAL_SECONDS`,
+`VCT_CHINA_ALERTS_ROLE_ID`, `VCT_DB_PATH`, `VCT_DISCOVERY_DAYS`
+(default 60, minimum 60), `VCT_DISCOVERY_BACK_DAYS` (default 45,
+minimum 45), `VCT_DISCOVERY_INTERVAL_SECONDS`,
 `VCT_POLL_INTERVAL_SECONDS`, `VCT_REMINDER_MINUTES`,
 `VCT_DATA_DELAY_MINUTES`, `VCT_STALE_SECONDS`, `VCT_LOG_LEVEL`,
 `VCT_DASHBOARD_INTERVAL_SECONDS` (default 300, min 120),

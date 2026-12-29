@@ -1,5 +1,29 @@
 # Changelog — ArrowWee's VCT Tracker
 
+## 2026-12-29 — All VALORANT coverage + profile lookup fix
+
+- Competition filter now accepts every VALORANT series that GRID Open Access
+  returns (VCT Kickoff/Masters/Champions, qualifiers, LCQ, Challengers, Game
+  Changers, others). Each series gets a type (`taxonomy`) and region. Admin
+  blocklist still works; `include_all_valorant=false` restores the old mode.
+- Discovery window: 60 days forward / 45 days back (minimums enforced in
+  `config.py`, so an older `VCT_DISCOVERY_DAYS=10` env value can no longer
+  hide upcoming matches). `.env.example` updated.
+- Event names: GRID stage names such as `Knockouts` or `Group A` are no longer
+  used as event names; full tournament names are cleaned instead.
+- Dashboard: upcoming matches grouped by event when teams are TBD; Upcoming
+  Events sorted by type, then date; recent results show type tag.
+- `/vct upcoming`, `/vct schedule` and dashboard ignore past matches even
+  before backfill finishes; past results backfill up to 120 matches per
+  discovery cycle.
+- `/vct events` lists all VALORANT events (including Open Qualifiers) grouped
+  by type and region; finished events are hidden from Upcoming Events.
+- Fix: profile lookup strips accidental option prefixes (`name:Jamppi`) and
+  empty GRID search results are no longer cached for one hour.
+- Tests: 17 passed, 18 subtests passed.
+- Live GRID check (temp DB): 190 series fetched in the window = 65 VCT Kickoff
+  + 125 qualifier/LCQ series; 119 past results backfilled in one cycle.
+
 ## 2026-12-29 — VCT Tracker 2.0 platform upgrade
 
 - New `analytics.py`: ArrowWee's Power Ranking (start 1000, K=24 Elo-like;

@@ -166,7 +166,7 @@ def compute_power_rankings(db: Any, region: str = "World", limit: int = 15) -> d
         "rows": table[: max(1, limit)],
         "total_teams": len(table),
         "formula": (
-            f"Start {int(POWER_RANKING_START)}. For each stored finished approved match (oldest first): "
+            f"Start {int(POWER_RANKING_START)}. For each stored finished VALORANT match (oldest first): "
             f"expected = 1 / (1 + 10 ^ ((opponent rating - team rating) / 400)); "
             f"change = {int(POWER_RANKING_K)} x (result - expected), result = 1 for a win and 0 for a loss."
         ),

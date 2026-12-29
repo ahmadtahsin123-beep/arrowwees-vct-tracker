@@ -671,8 +671,8 @@ def render_alerts_panel(roles: dict[str, int | None]) -> RenderedCard:
         "color": VCT_RED,
         "title": "🔔 VCT MATCH ALERTS",
         "description": (
-            "Choose the alerts you want. You will get a ping **15 minutes before** each approved major VCT match.\n\n"
-            "• **VCT Match Alerts** — all major VCT matches\n"
+            "Choose the alerts you want. You will get a ping **15 minutes before** each VALORANT match.\n\n"
+            "• **VCT Match Alerts** — all VALORANT matches\n"
             "• **VCT Americas Alerts** — Americas matches\n"
             "• **VCT EMEA Alerts** — EMEA matches\n"
             "• **VCT Pacific Alerts** — Pacific matches\n"

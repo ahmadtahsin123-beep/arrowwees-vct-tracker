@@ -73,10 +73,19 @@ Verified filters:
   `allSeries(tournament.name contains ...)` filter, not by child IDs.
 - 2027 Kickoff series currently use placeholder teams (`TBD-1`, `TBD-2`) until
   teams qualify. The bot displays them as GRID reports them.
-- Production discovery window is 10 days forward. On 2026-12-29 the next
-  stored-window start is about 2027-01-04, so the 2027-01-14 Kickoff matches
-  are not yet in the match list; they are visible in Upcoming Events and
-  event schedules.
+- Discovery now uses 60 days forward and 45 days back and accepts every
+  VALORANT series (not only major VCT). Live probe on 2026-12-29 (temp DB)
+  returned 190 series in that window: 65 VCT Kickoff series (31 Americas,
+  34 EMEA, teams `TBD-1`/`TBD-2`) and 125 qualifier/LCQ series (Europe,
+  Türkiye, MENA, Korea, Japan, All SEA, LATAM, Americas LCQ, Pacific LCQ).
+- GRID Open Access has no VALORANT series between 2026-12-21 and 2027-01-13.
+  A query for 2026-12-29 to 2027-01-12 returned 0 series. Empty lists in that
+  gap are real GRID coverage limits, not a bot bug. New Open Qualifier
+  tournaments appear in events from GRID Central Data tournaments, but their
+  individual series are not published yet.
+- GRID Central Data carries only a small set of stage tournaments for series
+  (`Knockouts`, `Groups`, `Round 1`, ...). The bot cleans those stage labels
+  and uses the full tournament name as the event name.
 
 ## Authorization status
 

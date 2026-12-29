@@ -196,13 +196,13 @@ class GridClient:
         start: datetime | None = None,
         end: datetime | None = None,
         title_id: str | None = None,
-        days: int = 10,
-        max_pages: int = 20,
+        days: int = 60,
+        max_pages: int = 30,
     ) -> tuple[list[MatchRecord], list[str]]:
-        """Return approved-series candidates and non-fatal page warnings.
+        """Return VALORANT series candidates and non-fatal page warnings.
 
-        Filtering to official VCT competitions happens in the service so the
-        allowlist stays editable without changing the query.
+        Classification happens in the service so the allow/block lists stay
+        editable without changing the query.
         """
         now = utc_now()
         start = start or now - timedelta(days=21)

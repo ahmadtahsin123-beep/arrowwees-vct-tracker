@@ -286,6 +286,14 @@ class Database:
             )
         return self._fetchall("SELECT * FROM matches ORDER BY scheduled_at DESC LIMIT ?", (limit,))
 
+    def list_upcoming_rows(self, *, since: datetime | None = None, limit: int = 50) -> list[dict[str, Any]]:
+        """Upcoming rows that have not started yet (or started very recently)."""
+        cutoff = since or (utc_now() - timedelta(hours=2))
+        return self._fetchall(
+            "SELECT * FROM matches WHERE status='upcoming' AND scheduled_at >= ? ORDER BY scheduled_at ASC LIMIT ?",
+            (iso(cutoff), limit),
+        )
+
     def recent_results(self, limit: int = 10) -> list[dict[str, Any]]:
         return self._fetchall(
             "SELECT * FROM matches WHERE status='finished' ORDER BY scheduled_at DESC LIMIT ?",

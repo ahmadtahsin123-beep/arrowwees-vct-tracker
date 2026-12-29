@@ -210,8 +210,8 @@ class VCTService:
                 if _mid not in _seen:
                     _seen.add(_mid)
                     backfill_ids.append(_mid)
-            for _row in self.db.list_match_rows(statuses=("upcoming", "postponed"), limit=200):
-                if len(backfill_ids) >= 10:
+            for _row in self.db.list_match_rows(statuses=("upcoming", "postponed"), limit=400):
+                if len(backfill_ids) >= 120:
                     break
                 if _row["id"] in _seen:
                     continue
@@ -219,7 +219,7 @@ class VCTService:
                 if _sched and _sched < now - timedelta(hours=2) and not _row.get("last_success_at"):
                     _seen.add(_row["id"])
                     backfill_ids.append(_row["id"])
-            for _mid in backfill_ids[:10]:
+            for _mid in backfill_ids[:120]:
                 _res = await self.poll_match(_mid, now, publish=False)
                 if _res.get("ok"):
                     report.backfilled += 1

@@ -2,8 +2,10 @@
 
 ## Behaviour
 
-- `/vct events` lists upcoming major VCT events from GRID tournaments filtered by
-  the competition filter, with a select menu to open one.
+- `/vct events` lists all upcoming VALORANT events from GRID tournaments and
+  stored upcoming matches, grouped by type (Kickoff, Qualifier, Challengers,
+  Game Changers, Other) and region, with a select menu to open one. Finished
+  events are hidden from Upcoming Events.
 - `/vct event name:VCT Americas Kickoff` opens the event panel. Stored matches
   provide results/statistics; GRID tournament data provides dates, prize pool
   and participating teams; GRID series by tournament name provide the schedule.

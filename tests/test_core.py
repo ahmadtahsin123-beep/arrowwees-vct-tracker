@@ -111,11 +111,16 @@ class CoreTests(unittest.IsolatedAsyncioTestCase):
             "VCT Pacific Cup 2 2027": (True, "Pacific", "Cup 2"),
             "Champions Austin": (True, "International", "Champions"),
             "VCT 2026 Stage 1 Playoffs": (True, "Unknown", "Stage 1"),
-            "VCT Pacific Kickoff Qualifier 2027": (False, "", ""),
-            "VCT Game Changers Championship 2027": (False, "", ""),
-            "VCT Americas Stage 1 Opens 2027": (False, "", ""),
-            "VCT Challengers 2027": (False, "", ""),
-            "Esports World Cup 2027": (False, "", ""),
+            "VCT Pacific Kickoff Qualifier 2027": (True, "Pacific", "Qualifier"),
+            "VCT Game Changers Championship 2027": (True, "Unknown", "Game Changers"),
+            "VCT Americas Stage 1 Opens 2027": (True, "Americas", "Qualifier"),
+            "VCT Challengers 2027": (True, "Unknown", "Challengers"),
+            "Esports World Cup 2027": (True, "Unknown", "Other"),
+            "Europe - Europe Open Qualifier 1": (True, "EMEA", "Qualifier"),
+            "Korea - Korea Qualifier Playoffs (Regional Qualifier: Regional Qualifier)": (True, "Pacific", "Qualifier"),
+            "Türkiye - Türkiye Qualifier Playoffs (Knockouts: Knockouts)": (True, "EMEA", "Qualifier"),
+            "Latin America - LATAM South Qualifier Playoffs (Knockouts: Knockouts)": (True, "Americas", "Qualifier"),
+            "Americas - Americas LCQ (Round 1: Round 1)": (True, "Americas", "Qualifier"),
             "VCT 2027: Stage 2 Cup 2": (True, "Unknown", "Cup 2"),
         }
         for name, (approved, region, taxonomy) in cases.items():
@@ -126,12 +131,20 @@ class CoreTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(res.region, region)
                     self.assertEqual(res.taxonomy, taxonomy)
         self.assertFalse(flt.classify("Masters Seoul", "League of Legends").approved)
+        self.assertFalse(flt.classify("Masters Old Event 2020", "Counter-Strike").approved)
         # Editable allow/block lists work without hardcoded GRID IDs.
         allowed = flt.classify("VCT Americas Stage 1 Opens 2027", "VALORANT", extra_allow=["VCT Americas Stage 1 Opens 2027"])
         self.assertTrue(allowed.approved)
         blocked = flt.classify("Masters Seoul 2027", "VALORANT", extra_block=["Masters Seoul 2027"])
         self.assertFalse(blocked.approved)
+        blocked2 = flt.classify("VCT Americas - Kickoff", "VALORANT", extra_block=["VCT Americas - Kickoff"])
+        self.assertFalse(blocked2.approved)
         self.assertEqual(clean_event_name("Valorant Champions Tour 2027: VCT Americas Kickoff"), "VCT Americas Kickoff")
+        self.assertEqual(clean_event_name("VCT EMEA - Kickoff (Knockouts: Knockouts)", "Knockouts"), "VCT EMEA - Kickoff")
+        self.assertEqual(
+            clean_event_name("Türkiye - Türkiye Qualifier Playoffs (Groups: Group A)", "Group A"),
+            "Türkiye - Türkiye Qualifier Playoffs",
+        )
 
     def test_parse_fixtures_and_render(self):
         nodes = load_fixture("central_series.json")["series"]
@@ -266,17 +279,23 @@ class CoreTests(unittest.IsolatedAsyncioTestCase):
         now = utc(2027, 1, 14, 10)
         report = await self.service.sync_schedule(now)
         self.assertTrue(report.ok, report.error)
-        self.assertEqual(report.approved, 4)
-        self.assertEqual(report.new, 4)
+        # All VALORANT series from GRID are accepted, not only major VCT events.
+        self.assertEqual(report.approved, 8)
+        self.assertEqual(report.new, 8)
         rows = self.db.list_match_rows(limit=20)
-        self.assertEqual({r["id"] for r in rows}, {"9001", "9002", "9003", "9004"})
+        self.assertEqual({r["id"] for r in rows}, {"9001", "9002", "9003", "9004", "9010", "9011", "9012", "9013"})
         by_id = {r["id"]: r for r in rows}
         self.assertEqual(by_id["9001"]["region"], "Americas")
         self.assertEqual(by_id["9002"]["region"], "EMEA")
         self.assertEqual(by_id["9003"]["region"], "International")
         self.assertEqual(by_id["9004"]["region"], "China")
+        self.assertEqual(by_id["9010"]["region"], "Pacific")
         self.assertEqual(by_id["9003"]["taxonomy"], "Masters")
         self.assertEqual(by_id["9004"]["taxonomy"], "Kickoff")
+        self.assertEqual(by_id["9010"]["taxonomy"], "Qualifier")
+        self.assertEqual(by_id["9011"]["taxonomy"], "Game Changers")
+        self.assertEqual(by_id["9012"]["taxonomy"], "Qualifier")
+        self.assertEqual(by_id["9013"]["taxonomy"], "Other")
         self.assertEqual(by_id["9001"]["status"], "upcoming")
         rem = self.db.get_reminder("9001")
         self.assertEqual(rem["status"], "pending")
@@ -284,8 +303,8 @@ class CoreTests(unittest.IsolatedAsyncioTestCase):
         # Run again at the same time: no duplicates, no extra messages.
         report2 = await self.service.sync_schedule(now)
         self.assertEqual(report2.new, 0)
-        self.assertEqual(report2.updated, 4)
-        self.assertEqual(len(self.db.list_match_rows(limit=20)), 4)
+        self.assertEqual(report2.updated, 8)
+        self.assertEqual(len(self.db.list_match_rows(limit=20)), 8)
         self.assertEqual(len(self.notifier.published), 0)
 
     async def test_reminders_15_minutes_once_no_everyone(self):

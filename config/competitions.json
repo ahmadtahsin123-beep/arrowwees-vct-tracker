@@ -1,5 +1,6 @@
 {
-  "version": 1,
+  "version": 2,
+  "include_all_valorant": true,
   "title_match": ["VALORANT"],
   "include_patterns": [
     "\\bvct\\b",
@@ -15,28 +16,12 @@
     "\\bcup\\s*[12]\\b",
     "\\bstage\\s*[12]\\b"
   ],
-  "exclude_patterns": [
-    "\\bqualifier",
-    "\\bopens?\\b",
-    "\\bchallengers?\\b",
-    "\\bgame changers\\b",
-    "\\boff[ -]?season\\b",
-    "\\bshowmatch",
-    "\\bexhibition",
-    "\\bpremier\\b",
-    "\\bacademy\\b",
-    "\\btier\\s*[234]\\b",
-    "\\bcommunity\\b",
-    "\\bcollegiate\\b",
-    "\\bhigh school\\b",
-    "\\bred bull home ground\\b",
-    "\\besports world cup\\b"
-  ],
+  "exclude_patterns": [],
   "regions": {
     "International": ["international", "global", "world"],
     "Americas": ["americas", "north america", "south america", "brazil", "latam", "latin america"],
-    "EMEA": ["emea", "europe", "turkey", "mena"],
-    "Pacific": ["pacific", "sea", "asia", "japan", "korea", "oceania", "thailand", "indonesia", "philippines"],
+    "EMEA": ["emea", "europe", "turkey", "turkiye", "mena", "middle east", "north africa"],
+    "Pacific": ["pacific", "sea", "south east asia", "asia", "japan", "korea", "oceania", "thailand", "indonesia", "philippines"],
     "China": ["china", "cn", "chinese"]
   },
   "allowlist_events": [],

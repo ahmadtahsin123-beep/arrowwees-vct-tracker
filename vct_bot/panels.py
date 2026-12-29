@@ -29,6 +29,22 @@ from .render import (
 
 DASHBOARD_COLOR = 0xE0464B
 
+EVENT_TYPE_ORDER = (
+    "Kickoff", "Masters", "Champions", "Cup 1", "Cup 2", "Stage 1", "Stage 2", "VCT",
+    "Challengers", "Game Changers", "Qualifier", "Premier", "Collegiate", "Other",
+)
+
+
+def _type_rank(taxonomy: str | None) -> tuple[int, str]:
+    value = taxonomy or "Other"
+    order = EVENT_TYPE_ORDER.index(value) if value in EVENT_TYPE_ORDER else len(EVENT_TYPE_ORDER)
+    return (order, value)
+
+
+def _is_tbd_name(name: Any) -> bool:
+    text = str(name or "").strip().upper()
+    return not text or text in {"TBD", "TBD-1", "TBD-2", "TBD 1", "TBD 2"} or text.startswith("TBD")
+
 
 def _truncate(text: str, limit: int) -> str:
     text = text or ""
@@ -69,22 +85,50 @@ def render_dashboard(data: dict[str, Any], *, refresh_seconds: int = 300) -> Ren
                 line += " · ⚠ data delayed"
             parts.append(line)
     else:
-        parts.append("No live approved major VCT matches right now.")
+        parts.append("No live VALORANT matches from GRID right now.")
 
     parts.append("\n🟡 **UPCOMING MATCHES**")
     if upcoming:
-        for row in upcoming[:6]:
+        entries: list[dict[str, Any]] = []
+        tbd_groups: dict[str, dict[str, Any]] = {}
+        for row in upcoming[:40]:
             event = clean_event_name(row.get("event_name"), row.get("event_name"))
-            parts.append(
-                f"• **{row.get('team1_name')} vs {row.get('team2_name')}** · {event}", 
-            )
-            parts[-1] += f" · {discord_time(row.get('scheduled_at'), 'R')} · {str(row.get('format_short') or row.get('format_name') or 'Format TBD').upper()}"
+            if _is_tbd_name(row.get("team1_name")) or _is_tbd_name(row.get("team2_name")):
+                group = tbd_groups.get(event)
+                if group is not None:
+                    group["count"] += 1
+                    continue
+                group = {"kind": "group", "event": event, "count": 1, "row": row}
+                tbd_groups[event] = group
+                entries.append(group)
+            else:
+                entries.append({"kind": "match", "event": event, "row": row})
+        for entry in entries[:7]:
+            row = entry["row"]
+            taxonomy = row.get("taxonomy") or "Other"
+            if entry["kind"] == "group":
+                region = row.get("region") or "Unknown"
+                parts.append(
+                    f"• **{entry['event']}** · {entry['count']} scheduled match(es) · next {discord_time(row.get('scheduled_at'), 'R')}"
+                    + (f" · {region}" if region != "Unknown" else "")
+                    + f" · {taxonomy}"
+                )
+            else:
+                fmt = str(row.get("format_short") or row.get("format_name") or "Format TBD").upper()
+                parts.append(
+                    f"• **{row.get('team1_name')} vs {row.get('team2_name')}** · {entry['event']} · "
+                    f"{discord_time(row.get('scheduled_at'), 'R')} · {fmt} · {taxonomy}"
+                )
     else:
-        parts.append("No upcoming matches in the current discovery window. Check **Upcoming Events** for the next tournaments.")
+        parts.append("No upcoming VALORANT matches in the current discovery window. Check **Upcoming Events** for the next tournaments.")
 
     parts.append("\n🏆 **UPCOMING EVENTS**")
     if events:
-        for event in events[:4]:
+        ordered_events = sorted(
+            events,
+            key=lambda e: (_type_rank(e.get("taxonomy")), str(e.get("start_date") or "9999"), str(e.get("name") or "")),
+        )
+        for event in ordered_events[:6]:
             dates = ""
             if event.get("start_date"):
                 dates = str(event["start_date"])
@@ -95,20 +139,22 @@ def render_dashboard(data: dict[str, Any], *, refresh_seconds: int = 300) -> Ren
                 line += f" · {dates}"
             if event.get("region") and event.get("region") != "Unknown":
                 line += f" · {event.get('region')}"
+            line += f" · {event.get('taxonomy') or 'Other'}"
             if event.get("status"):
                 line += f" · {event.get('status')}"
             parts.append(line)
     else:
-        parts.append("No upcoming major VCT events found.")
+        parts.append("No upcoming VALORANT events found.")
 
     parts.append("\n⚪ **RECENT RESULTS**")
     if results:
-        for row in results[:5]:
+        for row in results[:6]:
             event = clean_event_name(row.get("event_name"), row.get("event_name"))
             when = parse_dt(row.get("scheduled_at"))
             date_text = when.strftime("%d %b") if when else ""
             parts.append(
                 f"• **{row.get('team1_name')} {row.get('series1')}–{row.get('series2')} {row.get('team2_name')}** · {event}"
+                + f" · {row.get('taxonomy') or 'Other'}"
                 + (f" · {date_text}" if date_text else "")
             )
     else:
@@ -122,7 +168,7 @@ def render_dashboard(data: dict[str, Any], *, refresh_seconds: int = 300) -> Ren
         "description": description,
         "footer": {
             "text": (
-                f"Data: GRID Open Access · about {delay} min delay · "
+                f"Data: GRID Open Access · all VALORANT matches · about {delay} min delay · "
                 f"dashboard refresh every {max(1, refresh_seconds // 60)} min"
             )
         },
@@ -163,14 +209,14 @@ def render_match_list(rows: list[dict[str, Any]], kind: str) -> RenderedCard:
         "live": ("🟢 LIVE MATCHES", LIVE_RED),
         "upcoming": ("🟡 UPCOMING MATCHES", UPCOMING_BLUE),
         "results": ("⚪ RECENT RESULTS", FINAL_GOLD),
-        "schedule": ("🗓 VCT SCHEDULE", UPCOMING_BLUE),
+        "schedule": ("🗓 VALORANT SCHEDULE", UPCOMING_BLUE),
     }
-    title, color = titles.get(kind, ("VCT MATCHES", VCT_RED))
+    title, color = titles.get(kind, ("VALORANT MATCHES", VCT_RED))
     empty = {
-        "live": "No live approved major VCT matches right now.",
-        "upcoming": "No upcoming approved major VCT matches are stored in the current discovery window. New matches appear automatically when GRID publishes them.",
+        "live": "No live VALORANT matches from GRID Open Access right now.",
+        "upcoming": "No upcoming VALORANT matches are stored in the current discovery window. New matches appear automatically when GRID publishes them.",
         "results": "No completed matches are stored yet.",
-        "schedule": "No upcoming approved major VCT fixtures are stored in the current discovery window. GRID discovery runs automatically every 15 minutes.",
+        "schedule": "No upcoming VALORANT fixtures are stored in the current discovery window. GRID discovery runs automatically every 15 minutes.",
     }.get(kind, "No matches found.")
     if not rows:
         embed = {"color": color, "title": title, "description": empty}
@@ -179,8 +225,9 @@ def render_match_list(rows: list[dict[str, Any]], kind: str) -> RenderedCard:
     lines: list[str] = []
     for row in rows[:12]:
         event = clean_event_name(row.get("event_name"), row.get("event_name"))
+        taxonomy = row.get("taxonomy") or "Other"
         if kind == "live":
-            line = f"🟢 **{row.get('team1_name')} {row.get('series1')}–{row.get('series2')} {row.get('team2_name')}** · {event}"
+            line = f"🟢 **{row.get('team1_name')} {row.get('series1')}–{row.get('series2')} {row.get('team2_name')}** · {event} · {taxonomy}"
             if row.get("current_map"):
                 line += f" · Map {row.get('current_map')} ({row.get('current_map1')}–{row.get('current_map2')})"
             if row.get("stale"):
@@ -188,13 +235,13 @@ def render_match_list(rows: list[dict[str, Any]], kind: str) -> RenderedCard:
         elif kind == "results":
             line = (
                 f"⚪ **{row.get('team1_name')} {row.get('series1')}–{row.get('series2')} {row.get('team2_name')}** · {event}"
-                f" · {str(row.get('scheduled_at') or '')[:10]}"
+                f" · {taxonomy} · {str(row.get('scheduled_at') or '')[:10]}"
             )
         else:
             fmt = str(row.get("format_short") or row.get("format_name") or "Format TBD").upper()
             line = (
                 f"🟡 **{row.get('team1_name')} vs {row.get('team2_name')}** · {event}\n"
-                f"   {discord_time(row.get('scheduled_at'), 'F')} · {fmt} · {row.get('region')}"
+                f"   {discord_time(row.get('scheduled_at'), 'F')} · {fmt} · {row.get('region')} · {taxonomy}"
             )
         lines.append(line)
     embed = {
@@ -217,27 +264,33 @@ def render_events_panel(events: list[dict[str, Any]]) -> RenderedCard:
         embed = {
             "color": UPCOMING_BLUE,
             "title": "🏆 UPCOMING EVENTS",
-            "description": "No upcoming major VCT events found in GRID right now. Try `/vct event name:` with an event name.",
+            "description": "No upcoming VALORANT events found in GRID right now. Try `/vct event name:` with an event name.",
         }
         return RenderedCard(embeds=[embed], buttons=[_home_button()])
+    ordered = sorted(events[:24], key=lambda e: (_type_rank(e.get("taxonomy")), str(e.get("start_date") or "9999"), str(e.get("name") or "")))
     lines = []
     options = []
-    for event in events[:12]:
+    current_type = None
+    for event in ordered:
         start = event.get("start_date") or "TBD"
         end = event.get("end_date") or ""
         dates = f"{start} → {end}" if end and end != start else str(start)
         region = event.get("region") or "Unknown"
         status = event.get("status") or "Scheduled"
+        taxonomy = event.get("taxonomy") or "Other"
+        if taxonomy != current_type:
+            current_type = taxonomy
+            lines.append(f"**{taxonomy.upper()}**")
         lines.append(
-            f"🏆 **{event.get('name')}**\n   {dates} · 🌍 {region} · {event.get('taxonomy') or 'VCT'} · {status}"
+            f"🏆 **{event.get('name')}**\n   {dates} · 🌍 {region} · {status}"
             + (f" · {event.get('matches')} stored matches" if event.get("matches") else "")
         )
-        options.append(_opt(str(event.get("name")), str(event.get("name")), f"{dates} · {region}"))
+        options.append(_opt(str(event.get("name")), str(event.get("name")), f"{taxonomy} · {dates} · {region}"))
     embed = {
         "color": UPCOMING_BLUE,
         "title": "🏆 UPCOMING EVENTS",
-        "description": _truncate("\n\n".join(lines), DISCORD_DESC_LIMIT),
-        "footer": {"text": "Events from GRID Central Data tournaments · region classified by ArrowWee's competition filter"},
+        "description": _truncate("\n".join(lines), DISCORD_DESC_LIMIT),
+        "footer": {"text": "All VALORANT events from GRID Central Data tournaments · grouped by type and region"},
     }
     card = RenderedCard(
         embeds=[embed],
@@ -271,7 +324,7 @@ def render_rankings_panel(rankings: dict[str, Any]) -> RenderedCard:
             {"name": "How this rating works", "value": _truncate(rankings.get("formula", ""), 1024), "inline": False},
             {"name": "Source note", "value": _truncate(rankings.get("note", ""), 1024), "inline": False},
         ],
-        "footer": {"text": f"{rankings.get('total_teams', 0)} ranked teams · sample: stored approved VCT match results"},
+        "footer": {"text": f"{rankings.get('total_teams', 0)} ranked teams · sample: stored VALORANT match results"},
     }
     options = [_opt(r, r, "Regional ranking" if r != "World" else "All stored regions") for r in analytics.REGIONS]
     card = RenderedCard(
@@ -321,7 +374,7 @@ def render_team_panel(profile: dict[str, Any], page: str = "overview", *, roster
     if page == "upcoming":
         rows = profile.get("upcoming") or []
         body = "\n\n".join(_match_line_for_team(r, name) for r in rows[:10]) if rows else (
-            "No upcoming approved VCT matches are stored for this team in the current discovery window.\n"
+            "No upcoming VALORANT matches are stored for this team in the current discovery window.\n"
             "GRID may list future fixtures with TBD teams before qualification is complete."
         )
         embed = {"color": color, "title": f"🛡 {name} — UPCOMING MATCHES", "description": _truncate(body, DISCORD_DESC_LIMIT)}
@@ -329,7 +382,7 @@ def render_team_panel(profile: dict[str, Any], page: str = "overview", *, roster
         rows = profile.get("recent") or []
         body = "\n\n".join(_match_line_for_team(r, name) for r in rows[:10]) if rows else "No completed matches are stored for this team yet."
         embed = {"color": color, "title": f"🛡 {name} — RECENT MATCHES", "description": _truncate(body, DISCORD_DESC_LIMIT),
-                 "footer": {"text": "Stored approved major VCT results from GRID · button IDs open each match in /vct match"}}
+                 "footer": {"text": "Stored VALORANT results from GRID · button IDs open each match in /vct match"}}
     elif page == "roster":
         block = [f"**{name} — ROSTER**", ""]
         if roster and roster.get("available"):
@@ -406,7 +459,7 @@ def render_team_panel(profile: dict[str, Any], page: str = "overview", *, roster
     else:  # overview
         lines = [base_desc]
         if profile.get("no_stored_matches"):
-            lines.append("\nNo stored approved VCT matches for this team yet. Basic identity comes from GRID Central Data; statistics will fill in as matches are stored.")
+            lines.append("\nNo stored VALORANT matches for this team yet. Basic identity comes from GRID Central Data; statistics will fill in as matches are stored.")
         else:
             lines.append(
                 f"\n**Record:** {profile.get('wins', 0)}W–{profile.get('losses', 0)}L"
@@ -426,10 +479,10 @@ def render_team_panel(profile: dict[str, Any], page: str = "overview", *, roster
             lines.append("\nUse the buttons below for upcoming matches, results, roster, performance, map stats and comparison. The Roster button fetches GRID player-team links on demand.")
         body = "\n".join(lines)
         embed = {"color": color, "title": f"🛡 {name} — TEAM PROFILE", "description": _truncate(body, DISCORD_DESC_LIMIT),
-                 "footer": {"text": "Data: GRID Open Access · stored approved VCT matches"}}
+                 "footer": {"text": "Data: GRID Open Access · stored VALORANT matches"}}
     if profile.get("logo"):
         embed["thumbnail"] = {"url": profile["logo"]}
-    embed["fields"] = [{ "name": "Sample note", "value": "All team statistics are calculated only from stored approved VCT matches in this bot. They are not official league tables.", "inline": False }] if page in ("performance", "maps", "players") else []
+    embed["fields"] = [            {"name": "Sample note", "value": "All team statistics are calculated only from stored VALORANT matches in this bot. They are not official league tables.", "inline": False} ] if page in ("performance", "maps", "players") else []
 
     buttons = [
         ButtonSpec("Overview", custom_id="vct:teamnav:overview", style="primary" if page == "overview" else "secondary"),
@@ -562,7 +615,7 @@ def render_player_panel(profile: dict[str, Any], page: str = "overview", *, is_f
         lines.append("GRID Open Access does not provide real name, country, age or profile photo; those fields are not shown.")
         lines.append("Use the buttons below for recent matches, performance, agent pool, map performance, teams, events and comparison.")
         embed = {"color": color, "title": f"🎯 {name} — PLAYER PROFILE", "description": _truncate("\n".join(lines), DISCORD_DESC_LIMIT),
-                 "footer": {"text": "Data: GRID Open Access · stored approved VCT matches"}}
+                 "footer": {"text": "Data: GRID Open Access · stored VALORANT matches"}}
     embed["fields"] = []
     buttons = [
         ButtonSpec("Overview", custom_id="vct:playernav:overview", style="primary" if page == "overview" else "secondary"),
@@ -817,7 +870,7 @@ def render_compare_teams_panel(data: dict[str, Any]) -> RenderedCard:
         "title": "⚔ TEAM COMPARISON",
         "description": "Side-by-side comparison from stored GRID results. No predictions are made; sample sizes differ by team.",
         "fields": fields[:25],
-        "footer": {"text": "Calculated from stored approved VCT matches · Power Ranking is proprietary, not official"},
+        "footer": {"text": "Calculated from stored VALORANT matches · Power Ranking is proprietary, not official"},
     }
     return RenderedCard(embeds=[embed], buttons=[_home_button()])
 

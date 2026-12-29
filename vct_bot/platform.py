@@ -280,7 +280,7 @@ class PlatformService:
     async def _recent_future_tournaments(self) -> list[dict[str, Any]]:
         if self.grid is None:
             return []
-        start_gte = (utc_now() - timedelta(days=60)).date().isoformat()
+        start_gte = (utc_now() - timedelta(days=90)).date().isoformat()
         data = await self._cached(
             "grid:events:list", UPCOMING_EVENTS_TTL,
             lambda: self.grid.list_tournaments(start_gte, 50),
@@ -412,7 +412,10 @@ class PlatformService:
     async def upcoming_events(self) -> list[dict[str, Any]]:
         now = utc_now()
         stored: dict[str, dict[str, Any]] = {}
-        for row in self.db.list_match_rows(statuses=("upcoming", "live"), limit=100):
+        stored_rows = self.db.list_match_rows(statuses=("live",), limit=100) + self.db.list_upcoming_rows(
+            since=now - timedelta(hours=2), limit=400
+        )
+        for row in stored_rows:
             key = event_match_key(row.get("event_name"))
             entry = stored.get(key)
             if entry is None:
@@ -421,7 +424,7 @@ class PlatformService:
                     "start_date": str(row.get("scheduled_at") or "")[:10],
                     "end_date": str(row.get("scheduled_at") or "")[:10],
                     "region": row.get("region") or "Unknown",
-                    "taxonomy": row.get("taxonomy") or "VCT",
+                    "taxonomy": row.get("taxonomy") or "Other",
                     "status": "Live now" if row.get("status") == "live" else "Upcoming",
                     "matches": 1,
                     "source": "stored",
@@ -470,9 +473,19 @@ class PlatformService:
             }
             if existing is None or ("(" not in name and "(" in str(existing.get("raw_name") or "")):
                 merged[key] = candidate
-        events = list(merged.values())
+        today = now.date().isoformat()
+        events = [
+            e for e in merged.values()
+            if not (e.get("end_date") and str(e.get("end_date")) < today)
+        ]
+        for event in events:
+            start = str(event.get("start_date") or "")
+            end = str(event.get("end_date") or "")
+            if start and start <= today and (not end or end >= today):
+                if event.get("status") not in ("Live now",):
+                    event["status"] = "Ongoing"
         events.sort(key=lambda e: (str(e.get("start_date") or "9999"), str(e.get("name") or "")))
-        return events[:12]
+        return events[:24]
 
     # ---- rankings / stats / search ---------------------------------------
     def rankings(self, region: str = "World", limit: int = 15) -> dict[str, Any]:
@@ -506,8 +519,8 @@ class PlatformService:
         events = await self.upcoming_events()
         return {
             "live": self.db.list_match_rows(statuses=("live",), limit=5),
-            "upcoming": self.db.list_match_rows(statuses=("upcoming",), limit=6),
-            "results": self.db.recent_results(limit=6),
+            "upcoming": self.db.list_upcoming_rows(limit=200),
+            "results": self.db.recent_results(limit=8),
             "events": events,
             "now": utc_now(),
             "data_delay_minutes": self.settings.data_delay_minutes,

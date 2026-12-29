@@ -245,11 +245,15 @@ class PlatformTests(unittest.IsolatedAsyncioTestCase):
         events = await self.platform.upcoming_events()
         names = [e["name"] for e in events]
         self.assertIn("VCT Americas - Kickoff", names)
-        self.assertNotIn("Europe - Europe Open Qualifier 1", names)
+        # Open qualifiers are VALORANT events from GRID, so they are listed too.
+        self.assertIn("Europe - Europe Open Qualifier 1", names)
         self.assertNotIn("Masters Old Event 2020", names)
         self.assertEqual(names.count("VCT Americas - Kickoff"), 1)
         kickoff = next(e for e in events if e["name"] == "VCT Americas - Kickoff")
         self.assertEqual(kickoff["region"], "Americas")
+        open_q = next(e for e in events if e["name"] == "Europe - Europe Open Qualifier 1")
+        self.assertEqual(open_q["region"], "EMEA")
+        self.assertEqual(open_q["taxonomy"], "Qualifier")
 
         self.assertEqual(base_event_name("VCT Americas - Kickoff (Knockouts: Knockouts)"), "VCT Americas - Kickoff")
         self.assertEqual(event_match_key("VCT Americas Kickoff"), event_match_key("VCT Americas - Kickoff"))
@@ -267,7 +271,7 @@ class PlatformTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn(f"vct:nav:{target}", nav_ids)
         empty = panels.render_dashboard({"now": utc_now()})
         empty_desc = empty.embeds[0]["description"]
-        self.assertIn("No live approved major VCT matches right now.", empty_desc)
+        self.assertIn("No live VALORANT matches from GRID right now.", empty_desc)
         self.assertIn("No completed matches stored yet.", empty_desc)
 
         upcoming_rows = self.db.list_match_rows(statuses=("upcoming",), limit=10)
@@ -333,6 +337,21 @@ class PlatformTests(unittest.IsolatedAsyncioTestCase):
         search = panels.render_search_panel(await self.platform.search("Alpha"))
         self.assertIn("Team Alpha", search.embeds[0]["description"])
         self.assertTrue(any(s.custom_id == "vct:pick:team" for s in search.selects))
+
+    async def test_lookup_query_cleanup_and_empty_cache_not_stored(self):
+        from vct_bot.platform import clean_lookup_query
+        self.assertEqual(clean_lookup_query("name:Jamppi"), "Jamppi")
+        self.assertEqual(clean_lookup_query("  Jeff "), "Jeff")
+        calls = {"n": 0}
+
+        async def empty_loader():
+            calls["n"] += 1
+            return []
+
+        self.assertEqual(await self.platform._cached("test:empty", 600, empty_loader), [])
+        self.assertEqual(await self.platform._cached("test:empty", 600, empty_loader), [])
+        self.assertEqual(calls["n"], 2)
+        self.assertIsNone(self.db.cache_get("test:empty"))
 
     async def test_cache_expiry_bound_and_favorites(self):
         self.db.cache_set("k1", {"v": 1}, 60)

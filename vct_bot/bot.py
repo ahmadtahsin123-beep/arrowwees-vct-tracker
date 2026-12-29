@@ -252,7 +252,7 @@ class VCTBot(discord.Client):
             elif target == "results":
                 rows = self.db.recent_results(limit=10)
             else:
-                rows = self.db.list_match_rows(statuses=("upcoming",), limit=20 if target == "schedule" else 10)
+                rows = self.db.list_upcoming_rows(limit=25 if target == "schedule" else 15)
             card = panels.render_match_list(rows, target)
             await self._deliver(interaction, card, edit=edit)
             return
@@ -388,7 +388,7 @@ class VCTBot(discord.Client):
             await interaction.response.defer(ephemeral=True)
         profile = await self.platform.get_team_data(team)
         if not profile:
-            msg = "No stored major VCT matches or GRID team found for that name. Try `/vct search query:` or `/vct team LOUD`."
+            msg = "No stored VALORANT matches or GRID team found for that name. Try `/vct search query:` or `/vct team LOUD`."
             if deferred:
                 await interaction.followup.send(msg, ephemeral=True)
             else:
@@ -485,23 +485,23 @@ class VCTBot(discord.Client):
         async def home(interaction: discord.Interaction):
             await self.open_nav(interaction, "home", edit=False)
 
-        @vct.command(name="live", description="Show live major VCT matches")
+        @vct.command(name="live", description="Show live VALORANT matches")
         async def live(interaction: discord.Interaction):
             await self.open_nav(interaction, "live", edit=False)
 
-        @vct.command(name="upcoming", description="Show the next scheduled major VCT matches")
+        @vct.command(name="upcoming", description="Show the next scheduled VALORANT matches")
         async def upcoming(interaction: discord.Interaction):
             await self.open_nav(interaction, "upcoming", edit=False)
 
-        @vct.command(name="results", description="Show recently completed major VCT matches")
+        @vct.command(name="results", description="Show recently completed VALORANT matches")
         async def results(interaction: discord.Interaction):
             await self.open_nav(interaction, "results", edit=False)
 
-        @vct.command(name="schedule", description="Show upcoming fixtures for approved major VCT events")
+        @vct.command(name="schedule", description="Show upcoming VALORANT fixtures")
         async def schedule(interaction: discord.Interaction):
             await self.open_nav(interaction, "schedule", edit=False)
 
-        @vct.command(name="events", description="Browse upcoming major VCT events")
+        @vct.command(name="events", description="Browse upcoming VALORANT events and qualifiers")
         async def events_cmd(interaction: discord.Interaction):
             await self.open_nav(interaction, "events", edit=False)
 

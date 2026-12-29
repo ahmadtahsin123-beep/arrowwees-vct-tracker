@@ -235,11 +235,14 @@ def match_from_central_node(node: dict[str, Any]) -> MatchRecord:
     scheduled = parse_dt(node.get("startTimeScheduled"))
     if scheduled is None:
         raise ValueError("Series has no valid startTimeScheduled")
+    from .competitions import clean_event_name
+    tournament_name = str(tournament.get("name") or "")
+    event_name = clean_event_name(tournament_name, str(tournament.get("nameShortened") or ""))
     return MatchRecord(
         id=str(node.get("id")),
         event_id=str(tournament.get("id") or ""),
-        tournament_name=str(tournament.get("name") or ""),
-        event_name=str(tournament.get("nameShortened") or tournament.get("name") or "VCT Event"),
+        tournament_name=tournament_name,
+        event_name=event_name,
         region="Unknown",
         taxonomy="VCT",
         title_name=str(title.get("name") or title.get("nameShortened") or "VALORANT"),

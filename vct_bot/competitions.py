@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import re
+import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterable
@@ -10,7 +11,8 @@ from .config import CONFIG_DIR
 
 
 def normalise(value: str | None) -> str:
-    text = (value or "").lower().replace("&", " and ")
+    text = unicodedata.normalize("NFKD", value or "").encode("ascii", "ignore").decode("ascii")
+    text = text.lower().replace("&", " and ")
     return re.sub(r"[^a-z0-9]+", " ", text).strip()
 
 
@@ -22,12 +24,23 @@ class Classification:
     reason: str
 
 
-class CompetitionFilter:
-    """Editable allowlist/blocklist for official major VCT competitions.
+_STAGE_LABEL_RE = re.compile(
+    r"^(knockouts?|groups?|group [a-z0-9]+|round \d+|playoffs?|regular season|"
+    r"qualifiers?|regional qualifier|regional finals?|stage \d+|bracket|"
+    r"upper bracket|lower bracket|finals?|swiss|group stage)$",
+    re.IGNORECASE,
+)
 
-    The rules are metadata based so future seasons can be added by editing
-    config/competitions.json or the admin allow/block commands. They do not
-    depend on a hardcoded list of GRID tournament IDs.
+
+class CompetitionFilter:
+    """Classify VALORANT competitions from GRID Central Data.
+
+    By default every VALORANT series that GRID returns is accepted (all tiers,
+    qualifiers, Game Changers, Challengers and major VCT events) because GRID
+    Open Access already limits what is available. The rules add a type
+    (taxonomy) and a region for display and grouping. Admins can still block
+    events with the blocklist, or set include_all_valorant=false in
+    config/competitions.json to return to the old major-VCT-only mode.
     """
 
     def __init__(self, data: dict[str, Any] | None = None, path: Path | None = None):
@@ -36,6 +49,7 @@ class CompetitionFilter:
             with path.open("r", encoding="utf-8") as fh:
                 data = json.load(fh)
         self.data = data
+        self.include_all_valorant = bool(data.get("include_all_valorant", False))
         self.title_patterns = tuple(data.get("title_match", ["VALORANT"]))
         self.include_patterns = tuple(re.compile(p, re.IGNORECASE) for p in data.get("include_patterns", []))
         self.phase_patterns = tuple(re.compile(p, re.IGNORECASE) for p in data.get("phase_patterns", []))
@@ -73,17 +87,18 @@ class CompetitionFilter:
             region = self._region(name, region_hint, name)
             return Classification(True, region, self._taxonomy(name), "Explicitly allowed tournament")
 
-        for pattern in self.exclude_patterns:
-            if pattern.search(name):
-                return Classification(False, "", "", f"Excluded pattern: {pattern.pattern}")
-
-        official = any(p.search(name) for p in self.include_patterns)
-        phase = any(p.search(name) for p in self.phase_patterns)
-        if not (official and phase):
-            return Classification(False, "", "", "Not an official major VCT competition")
+        if not self.include_all_valorant:
+            for pattern in self.exclude_patterns:
+                if pattern.search(name):
+                    return Classification(False, "", "", f"Excluded pattern: {pattern.pattern}")
+            official = any(p.search(name) for p in self.include_patterns)
+            phase = any(p.search(name) for p in self.phase_patterns)
+            if not (official and phase):
+                return Classification(False, "", "", "Not an official major VCT competition")
 
         region = self._region(name, region_hint, name)
-        return Classification(True, region, self._taxonomy(name), "Approved VCT competition")
+        reason = "All VALORANT competitions" if self.include_all_valorant else "Approved VCT competition"
+        return Classification(True, region, self._taxonomy(name), reason)
 
     def _region(self, name: str, hint: str | None, tournament_name: str) -> str:
         if hint:
@@ -104,6 +119,18 @@ class CompetitionFilter:
         return "Unknown"
 
     def _taxonomy(self, name: str) -> str:
+        # Qualifiers and other tiers are checked before VCT phases so that
+        # "VCT Pacific Kickoff Qualifier" is shown as a Qualifier, not Kickoff.
+        if re.search(r"\bqualifiers?\b|\blcq\b|\bopens?\b|\bopen qualifier\b", name):
+            return "Qualifier"
+        if re.search(r"\bchallengers?\b", name):
+            return "Challengers"
+        if re.search(r"\bgame changers\b", name):
+            return "Game Changers"
+        if re.search(r"\bpremier\b", name):
+            return "Premier"
+        if re.search(r"\bcollegiate\b|\bhigh school\b", name):
+            return "Collegiate"
         # "Valorant Champions Tour ... Kickoff" contains "Champions" as the
         # circuit name, not as the Champions event. Check specific phases first.
         if re.search(r"\bkickoff\b", name):
@@ -120,10 +147,20 @@ class CompetitionFilter:
             return "Masters"
         if re.search(r"\bchampions\b(?!\s+tour)", name):
             return "Champions"
-        return "VCT"
+        if re.search(r"\bvct\b", name):
+            return "VCT"
+        return "Other"
 
 
 def clean_event_name(name: str | None, shortened: str | None = None) -> str:
-    raw = (shortened or name or "VCT Event").strip()
+    full = (name or "").strip()
+    short = (shortened or "").strip()
+    # GRID stage tournaments use generic short names like "Knockouts" and
+    # append the stage in parentheses to the full name. Do not use those as
+    # the event name.
+    stage_short = bool(short and _STAGE_LABEL_RE.match(short))
+    short_in_parens = bool(short and full and f"({short}".lower() in full.lower())
+    raw = full if (full and (stage_short or short_in_parens)) else (short or full or "VALORANT Event")
+    raw = re.sub(r"\s*\([^)]*\)\s*$", "", raw).strip()
     raw = re.sub(r"(?i)^VALORANT Champions Tour\s*\d{4}\s*[:\-–—]?\s*", "", raw)
-    return raw.strip() or "VCT Event"
+    return raw.strip() or "VALORANT Event"
