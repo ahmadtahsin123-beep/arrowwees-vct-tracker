@@ -34,6 +34,12 @@ def base_event_name(name: str | None) -> str:
     return text or "VCT Event"
 
 
+def clean_lookup_query(query: str | None) -> str:
+    """Strip accidental slash-command option prefixes like 'name:Jamppi'."""
+    text = (query or "").strip()
+    return re.sub(r"^(?:name|team|player|event)\s*:\s*", "", text, flags=re.IGNORECASE).strip()
+
+
 def event_match_key(name: str | None) -> str:
     """Normalise an event name for matching: punctuation-insensitive base name."""
     return re.sub(r"[^a-z0-9]+", " ", base_event_name(name).lower()).strip()
@@ -64,13 +70,13 @@ class PlatformService:
         except Exception as exc:  # never crash a panel on a GRID error
             logger.warning("GRID profile fetch failed for %s: %s", key, exc)
             return None
-        if value is not None:
+        if value is not None and value != [] and value != {}:
             self.db.cache_set(key, value, ttl)
         return value
 
     # ---- teams ------------------------------------------------------------
     async def search_teams(self, query: str) -> list[dict[str, Any]]:
-        q = (query or "").strip()
+        q = clean_lookup_query(query)
         if not q:
             return []
         local_names = [n for n in self.db.distinct_team_names() if q.lower() in n.lower()][:8]
@@ -123,7 +129,7 @@ class PlatformService:
         return exact or candidates[0]
 
     async def get_team_data(self, query: str, team_id: str | None = None) -> dict[str, Any] | None:
-        query = (query or "").strip()
+        query = clean_lookup_query(query)
         grid_team = await self._resolve_grid_team(query, team_id) if self.grid is not None else None
         resolved_id = team_id or (str(grid_team.get("id")) if grid_team and grid_team.get("id") else None)
         profile = analytics.team_profile(self.db, query, resolved_id)
@@ -171,7 +177,7 @@ class PlatformService:
 
     # ---- players ----------------------------------------------------------
     async def search_players(self, query: str) -> list[dict[str, Any]]:
-        q = (query or "").strip()
+        q = clean_lookup_query(query)
         if not q:
             return []
         results: dict[str, dict[str, Any]] = {}
@@ -179,7 +185,7 @@ class PlatformService:
             results[name.lower()] = {"id": "", "name": name, "team": "", "source": "stored"}
         if self.grid is not None:
             remote = await self._cached(
-                f"grid:players:search:{q.lower()}", PLAYER_SEARCH_TTL,
+                f"grid:players:search:v2:{q.lower()}", PLAYER_SEARCH_TTL,
                 lambda: self.grid.search_players(q, 10),
             )
             for item in remote or []:
@@ -199,7 +205,7 @@ class PlatformService:
         )[:10]
 
     async def get_player_data(self, query: str, player_id: str | None = None) -> dict[str, Any] | None:
-        query = (query or "").strip()
+        query = clean_lookup_query(query)
         profile = analytics.player_profile(self.db, query, player_id)
         resolved_id = player_id or (profile.get("id") if profile else None)
         grid_player = None
@@ -210,7 +216,7 @@ class PlatformService:
                 )
             if grid_player is None and query:
                 candidates = await self._cached(
-                    f"grid:players:search:{query.lower()}", PLAYER_SEARCH_TTL,
+                    f"grid:players:search:v2:{query.lower()}", PLAYER_SEARCH_TTL,
                     lambda: self.grid.search_players(query, 10),
                 )
                 if candidates:
@@ -331,7 +337,7 @@ class PlatformService:
         return list(data or [])
 
     async def get_event_data(self, query: str) -> dict[str, Any] | None:
-        query = (query or "").strip()
+        query = clean_lookup_query(query)
         if not query:
             return None
         overview = analytics.event_overview(self.db, query)
