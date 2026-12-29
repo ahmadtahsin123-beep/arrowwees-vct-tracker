@@ -60,7 +60,11 @@ class VCTBot(discord.Client):
         self._poll_task = tasks.loop(seconds=max(15, settings.poll_interval_seconds))(self._poll_once)
         self._discovery_task = tasks.loop(seconds=max(60, settings.discovery_interval_seconds))(self._discover_once)
         self._dashboard_task = tasks.loop(seconds=self._dashboard_interval())(self._dashboard_once)
-        self._dashboard_kickoff = False
+        for task in (self._poll_task, self._discovery_task, self._dashboard_task):
+            task.before_loop(self._wait_ready)
+
+    async def _wait_ready(self) -> None:
+        await self.wait_until_ready()
 
     # ---- notifier adapter ------------------------------------------------
     def target_channel(self, match: MatchRecord | None = None) -> discord.TextChannel | None:
@@ -450,9 +454,6 @@ class VCTBot(discord.Client):
         logger.info("VCT Tracker online as %s", self.user)
         if self.service.grid is not None and not self._discovery_task.is_running():
             await self._discover_once()
-        if not self._dashboard_kickoff:
-            self._dashboard_kickoff = True
-            asyncio.create_task(self._dashboard_once())
 
     async def _discover_once(self) -> None:
         try:
