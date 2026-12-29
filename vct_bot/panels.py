@@ -91,7 +91,7 @@ def render_dashboard(data: dict[str, Any], *, refresh_seconds: int = 300) -> Ren
     if upcoming:
         entries: list[dict[str, Any]] = []
         tbd_groups: dict[str, dict[str, Any]] = {}
-        for row in upcoming[:40]:
+        for row in upcoming[:500]:
             event = clean_event_name(row.get("event_name"), row.get("event_name"))
             if _is_tbd_name(row.get("team1_name")) or _is_tbd_name(row.get("team2_name")):
                 group = tbd_groups.get(event)

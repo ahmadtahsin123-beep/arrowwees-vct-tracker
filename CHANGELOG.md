@@ -21,8 +21,12 @@
 - Fix: profile lookup strips accidental option prefixes (`name:Jamppi`) and
   empty GRID search results are no longer cached for one hour.
 - Tests: 17 passed, 18 subtests passed.
+- Fix: dashboard grouped upcoming count no longer stops at 40 rows
+  (`upcoming[:500]`); it now matches the event panel counts.
 - Live GRID check (temp DB): 190 series fetched in the window = 65 VCT Kickoff
   + 125 qualifier/LCQ series; 119 past results backfilled in one cycle.
+- Production (`54e2f73`): 230 accepted, 208 new, 119 backfilled. See
+  `testing/production_test_report.md`.
 
 ## 2026-12-29 — VCT Tracker 2.0 platform upgrade
 
