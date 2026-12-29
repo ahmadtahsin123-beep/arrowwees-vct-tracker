@@ -31,7 +31,7 @@ class ComponentView(discord.ui.View):
     Use timeout=None for persistent messages (dashboard, match cards).
     """
 
-    def __init__(self, bot: Any, card: RenderedCard, *, timeout: float | None = 900):
+    def __init__(self, bot: Any, card: RenderedCard, *, timeout: float | None = 3600):
         super().__init__(timeout=timeout)
         self.bot = bot
         self.card = card
@@ -150,7 +150,7 @@ class ScorecardView(discord.ui.View):
     """Ephemeral, interactive scorecard. Buttons and map select work for any map/page."""
 
     def __init__(self, bot: Any, match: Any, *, game_number: int | None = None, page: str = "map"):
-        super().__init__(timeout=300)
+        super().__init__(timeout=900)
         self.bot = bot
         self.match = match
         self.match_id = match.id
@@ -243,7 +243,7 @@ def favorite_key(profile: dict[str, Any]) -> str:
 
 class TeamView(discord.ui.View):
     def __init__(self, bot: Any, profile: dict[str, Any], *, page: str = "overview", roster: dict[str, Any] | None = None):
-        super().__init__(timeout=900)
+        super().__init__(timeout=3600)
         self.bot = bot
         self.profile = profile
         self.page = page if page in panels.TEAM_PAGES else "overview"
@@ -318,7 +318,7 @@ class TeamView(discord.ui.View):
 
 class PlayerView(discord.ui.View):
     def __init__(self, bot: Any, profile: dict[str, Any], *, page: str = "overview"):
-        super().__init__(timeout=900)
+        super().__init__(timeout=3600)
         self.bot = bot
         self.profile = profile
         self.page = page if page in panels.PLAYER_PAGES else "overview"
@@ -385,7 +385,7 @@ class PlayerView(discord.ui.View):
 
 class EventView(discord.ui.View):
     def __init__(self, bot: Any, data: dict[str, Any], *, page: str = "overview"):
-        super().__init__(timeout=900)
+        super().__init__(timeout=3600)
         self.bot = bot
         self.data = data
         self.page = page if page in panels.EVENT_PAGES else "overview"
@@ -424,7 +424,7 @@ class EventView(discord.ui.View):
 # ---------------------------------------------------------------------------
 class StatsView(discord.ui.View):
     def __init__(self, bot: Any):
-        super().__init__(timeout=900)
+        super().__init__(timeout=3600)
         self.bot = bot
         self.filters: dict[str, Any] = {"metric": "kd", "region": "All", "map": "All", "agent": "All", "days": None}
         self.options = bot.platform.filter_options()

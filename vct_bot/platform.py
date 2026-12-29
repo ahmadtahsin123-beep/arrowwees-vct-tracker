@@ -21,11 +21,11 @@ logger = logging.getLogger(__name__)
 
 TEAM_SEARCH_TTL = 3600
 PLAYER_SEARCH_TTL = 3600
-PROFILE_TTL = 21600
-EVENT_SEARCH_TTL = 21600
+PROFILE_TTL = 3600
+EVENT_SEARCH_TTL = 3600
 EVENT_SERIES_TTL = 600
-UPCOMING_EVENTS_TTL = 21600
-ROSTER_TTL = 21600
+UPCOMING_EVENTS_TTL = 900
+ROSTER_TTL = 3600
 
 
 def base_event_name(name: str | None) -> str:
@@ -282,7 +282,7 @@ class PlatformService:
             return []
         start_gte = (utc_now() - timedelta(days=90)).date().isoformat()
         data = await self._cached(
-            "grid:events:list", UPCOMING_EVENTS_TTL,
+            "grid:events:list:v2", UPCOMING_EVENTS_TTL,
             lambda: self.grid.list_tournaments(start_gte, 50),
         )
         return list(data or [])

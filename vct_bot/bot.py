@@ -123,9 +123,8 @@ class VCTBot(discord.Client):
         interval = self._dashboard_interval()
         card = panels.render_dashboard(data, refresh_seconds=interval)
         message_id = self.db.get_setting("dashboard_message_id")
-        existing_hash = self.db.get_setting("dashboard_hash")
-        if message_id and not force and existing_hash == card.hash:
-            return {"ok": True, "edited": False, "message_id": int(message_id)}
+        # Always re-edit the persistent dashboard when it exists. This keeps it
+        # fresh and repairs it if a message edit or manual change modified it.
         embed = embed_from_card(card)
         view = ComponentView(self, card, timeout=None)
         if message_id:
@@ -209,11 +208,17 @@ class VCTBot(discord.Client):
         except discord.Forbidden:
             await interaction.response.send_message("I do not have permission to manage that alert role.", ephemeral=True)
 
-    async def on_interaction(self, interaction: discord.Interaction) -> None:
-        if interaction.type is discord.InteractionType.component:
-            custom_id = (interaction.data or {}).get("custom_id", "") or ""
-            if custom_id.startswith("vct:alerts:"):
-                await self.handle_alert_toggle(interaction)
+    @staticmethod
+    def _is_channel_message(interaction: discord.Interaction) -> bool:
+        """True when the clicked message is a normal channel message (for example the persistent dashboard).
+
+        Channel messages (dashboard, alerts panel, match cards) must never be
+        edited by a button click. They stay as they are. A click opens a new
+        ephemeral panel.
+        """
+        message = getattr(interaction, "message", None)
+        flags = getattr(message, "flags", None)
+        return not bool(flags and getattr(flags, "ephemeral", False))
 
     # ---- panel delivery helpers -----------------------------------------
     async def _deliver(
@@ -301,7 +306,11 @@ class VCTBot(discord.Client):
     # ---- custom component dispatcher ------------------------------------
     async def handle_component(self, interaction: discord.Interaction, custom_id: str, values: list[str]) -> None:
         if custom_id.startswith("vct:nav:"):
-            await self.open_nav(interaction, custom_id.split(":")[-1], edit=True)
+            # Ephemeral panels can be edited in place. Channel messages such as
+            # the persistent dashboard stay untouched; the click opens a new
+            # ephemeral panel instead.
+            edit = not self._is_channel_message(interaction)
+            await self.open_nav(interaction, custom_id.split(":")[-1], edit=edit)
             return
         if custom_id in ("vct:score",) or custom_id.startswith("vct:score:"):
             match_id = custom_id.split(":")[2] if len(custom_id.split(":")) >= 3 else ""
@@ -320,6 +329,9 @@ class VCTBot(discord.Client):
                 return
             card = render_scorecard(match)
             view = ScorecardView(self, match)
+            if self._is_channel_message(interaction):
+                await interaction.response.send_message(embed=embed_from_card(card), view=view, ephemeral=True)
+                return
             await interaction.response.edit_message(embed=embed_from_card(card), view=view)
             return
         if custom_id == "vct:pick:team" and values:
@@ -356,14 +368,22 @@ class VCTBot(discord.Client):
         if custom_id == "vct:rank:region" and values:
             rankings = self.platform.rankings(values[0])
             card = panels.render_rankings_panel(rankings)
-            await interaction.response.edit_message(embed=embed_from_card(card), view=ComponentView(self, card))
+            view = ComponentView(self, card)
+            if self._is_channel_message(interaction):
+                await interaction.response.send_message(embed=embed_from_card(card), view=view, ephemeral=True)
+            else:
+                await interaction.response.edit_message(embed=embed_from_card(card), view=view)
             return
         if custom_id == "vct:fav:remove" and values:
             raw = values[0]
             kind, _, key = raw.partition(":")
             self.db.remove_favorite(str(interaction.user.id), kind, key)
             card = panels.render_favorites_panel(self.db.list_favorites(str(interaction.user.id)))
-            await interaction.response.edit_message(embed=embed_from_card(card), view=ComponentView(self, card))
+            view = ComponentView(self, card)
+            if self._is_channel_message(interaction):
+                await interaction.response.send_message(embed=embed_from_card(card), view=view, ephemeral=True)
+            else:
+                await interaction.response.edit_message(embed=embed_from_card(card), view=view)
             return
         # Unknown component: tell Discord instead of failing silently.
         if not interaction.response.is_done():
@@ -438,6 +458,9 @@ class VCTBot(discord.Client):
             # Buttons are static nav ids; register a persistent view for the message.
             stub = panels.render_dashboard({"now": utc_now()}, refresh_seconds=self._dashboard_interval())
             self.add_view(ComponentView(self, stub, timeout=None), message_id=int(dashboard_id))
+        # Alerts panel buttons use fixed global custom ids, so one persistent
+        # view covers every alerts panel message, also after a bot restart.
+        self.add_view(AlertsView(self), message_id=None)
         try:
             await self.tree.sync(guild=self.guild_obj)
             logger.info("Synced /vct commands to guild %s", self.settings.guild_id)

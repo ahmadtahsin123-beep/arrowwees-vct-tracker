@@ -1,5 +1,20 @@
 # Changelog — ArrowWee's VCT Tracker
 
+## 2026-12-29 — Click fixes, dashboard protection, fresher data
+
+- Persistent dashboard stays untouched on clicks. Button clicks on a channel
+  message (dashboard, alerts panel, match cards) now open a new ephemeral
+  panel instead of editing that message. Ephemeral panels still edit in place.
+- Dashboard refresh now always edits the stored dashboard message, so a
+  modified or broken dashboard is repaired within one refresh interval.
+- Alerts panel buttons are now one persistent view registered at startup.
+  The old `on_interaction` alert handler was removed, so one click no longer
+  toggles a role twice or fails after a bot restart.
+- Longer view timeouts (1 hour for panels, 15 minutes for scorecards) so
+  clicks work longer after a panel was opened.
+- Fresher GRID cache: upcoming events 15 minutes (was 6 hours, new cache key),
+  team/player profiles and search 1 hour (was 6 hours).
+
 ## 2026-12-29 — All VALORANT coverage + profile lookup fix
 
 - Competition filter now accepts every VALORANT series that GRID Open Access
