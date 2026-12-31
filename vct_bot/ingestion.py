@@ -25,6 +25,7 @@ import time
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
+from . import data_quality
 from .competitions import CompetitionFilter, clean_event_name
 from .config import Settings
 from .database import Database
@@ -395,6 +396,10 @@ class HistoryBackfill:
             "paused": self.paused,
             "db_bytes": self.db.database_size_bytes(),
         }
+
+    def quality_report(self) -> dict[str, Any]:
+        """Read-only data quality check for admin reports."""
+        return data_quality.check(self.db)
 
     def coverage_by_year(self) -> list[dict[str, Any]]:
         rows = self.db._fetchall(

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import sqlite3
 import threading
 from contextlib import contextmanager
@@ -8,6 +9,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Iterable, Iterator
 
+from . import data_quality
 from .models import (
     GameState,
     MatchRecord,
@@ -18,6 +20,8 @@ from .models import (
     parse_dt,
     utc_now,
 )
+
+logger = logging.getLogger(__name__)
 
 SCHEMA = """
 PRAGMA journal_mode=WAL;
@@ -265,6 +269,16 @@ class Database:
             from . import product_store
             product_store.ensure_schema(self)
             self.conn.commit()
+        # Repair legacy GRID rows where the match teams differ from the
+        # Series State player rows. Safe and idempotent; runs once per DB.
+        try:
+            if not self.get_setting(data_quality.REPAIR_SETTING):
+                with self.batch():
+                    result = data_quality.repair_all(self)
+                    self.set_setting(data_quality.REPAIR_SETTING, 1)
+                logger.info("Legacy team identity repair: %s matches repaired", result.get("repaired", 0))
+        except Exception:
+            logger.exception("Legacy team identity repair failed")
 
     def _migrate(self) -> None:
         """Add columns introduced after the first deployed schema."""
@@ -521,6 +535,11 @@ class Database:
                     "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                     stat_rows,
                 )
+        # Keep legacy match rows aligned with the Series State team IDs.
+        try:
+            data_quality.repair_match(self, state.match_id)
+        except Exception:
+            logger.exception("Team identity repair failed for match %s", state.match_id)
 
     def get_games(self, match_id: str) -> list[dict[str, Any]]:
         return self._fetchall("SELECT * FROM games WHERE match_id=? ORDER BY game_number ASC", (str(match_id),))

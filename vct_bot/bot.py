@@ -205,9 +205,6 @@ class VCTBot(discord.Client):
                             "You follow one of these teams. Manage notifications in `/vct me`."
                         )
                         sent += 1
-                        p = product_store.get_prefs(self.db, uid)
-                        if not p.get("notify_digest"):
-                            pass
                     except Exception:
                         continue
         except Exception:
@@ -1322,9 +1319,32 @@ class VCTBot(discord.Client):
                 return
             summary = self.service.backfill.coverage_summary()
             rows = self.service.backfill.coverage_by_year()
+            quality = self.service.backfill.quality_report()
+            q_line = ""
+            if quality:
+                q_line = (
+                    f"**Data quality:** {'OK' if quality['ok'] else 'ISSUES'} · team identity mismatches {quality['team_identity_mismatches']} · "
+                    f"unknown winners {quality['game_winner_unknown'] + quality['series_winner_unknown']} · "
+                    f"series score conflicts {quality['series_winner_fewer_points']} · "
+                    f"map/agent rows unresolved {quality['map_agent_rows_with_winner_mismatch']}"
+                )
+            info = quality.get("informational") or {}
+            gap_line = ""
+            if info:
+                gap_line = (
+                    f"**Source gaps:** matches without player rows {info.get('matches_without_player_rows', 0)} · "
+                    f"unfinished map player rows {info.get('unfinished_game_player_rows', 0)} · "
+                    f"map score anomalies {info.get('game_winner_fewer_points', 0) + info.get('game_winner_tied_score', 0)}"
+                )
             lines = [
                 f"**Overall Series State coverage:** {summary['coverage_percent']}% · complete: {'yes' if summary['complete'] else 'no'}",
                 f"**Discovered:** {summary['total']} · stored/validated: {summary['done']} · queued: {summary['queued']} · failed: {summary['failed']} · unsupported: {summary['unsupported']}",
+            ]
+            if q_line:
+                lines.append(q_line)
+            if gap_line:
+                lines.append(gap_line)
+            lines += [
                 "",
                 "**Year | Discovered | Fetched | Maps | Coverage**",
             ]
