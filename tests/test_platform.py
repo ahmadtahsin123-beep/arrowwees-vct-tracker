@@ -486,7 +486,8 @@ class HistoryBackfillTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(ingest["state"], "VALIDATED")
         self.assertGreater(len(self.db.get_games("8001")), 0)
         self.assertEqual(self.db.get_partition("2024-06")["status"], "DISCOVERED")
-        self.assertTrue(str(self.db.get_setting("history_cursor")).startswith("2024-10-01"))
+        # 12 discovery pages per cycle finish 12 months; the next pending month is the cursor.
+        self.assertTrue(str(self.db.get_setting("history_cursor")).startswith("2025-06-01"))
 
         games_before = len(self.db.get_games("8001"))
         stats_before = len(self.db.all_stats_rows())
