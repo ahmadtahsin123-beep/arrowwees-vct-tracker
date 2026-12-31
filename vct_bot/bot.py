@@ -67,6 +67,8 @@ class VCTBot(discord.Client):
         self._backup_task = tasks.loop(hours=24)(self._backup_once)
         self._digest_task = tasks.loop(hours=6)(self._digest_once)
         self.entitlements = Entitlements(db)
+        self._history_discover_task: asyncio.Task | None = None
+        self._history_fetch_task: asyncio.Task | None = None
         for task in (self._poll_task, self._discovery_task, self._dashboard_task, self._backup_task, self._digest_task):
             task.before_loop(self._wait_ready)
 
@@ -607,6 +609,64 @@ class VCTBot(discord.Client):
         self._dashboard_task.start()
         self._backup_task.start()
         self._digest_task.start()
+        if self.service.grid is not None:
+            if self._history_discover_task is None or self._history_discover_task.done():
+                self._history_discover_task = asyncio.create_task(self._history_discover_loop())
+            if self._history_fetch_task is None or self._history_fetch_task.done():
+                self._history_fetch_task = asyncio.create_task(self._history_fetch_loop())
+
+    async def _history_discover_loop(self) -> None:
+        """Keep walking the historical partitions at the Central rate limit."""
+        await self.wait_until_ready()
+        backfill = self.service.backfill
+        backfill.pump_active = True
+        logger.info("History discover pump started")
+        try:
+            while not self.is_closed():
+                try:
+                    if not backfill.paused:
+                        result = await backfill.pump_discover()
+                        if result.get("pages"):
+                            logger.info(
+                                "History discover pump: pages=%s found=%s",
+                                result["pages"], result["found"],
+                            )
+                            await asyncio.sleep(0.5)
+                            continue
+                    await asyncio.sleep(20)
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    logger.warning("History discover pump error: %s: %s", type(exc).__name__, exc)
+                    await asyncio.sleep(10)
+        finally:
+            backfill.pump_active = False
+
+    async def _history_fetch_loop(self) -> None:
+        """Fetch queued Series State rows continuously until the queue is empty."""
+        await self.wait_until_ready()
+        backfill = self.service.backfill
+        try:
+            while not self.is_closed():
+                try:
+                    if not backfill.paused:
+                        result = await backfill.pump_fetch()
+                        if result.get("tried"):
+                            logger.info(
+                                "History fetch pump: tried=%s validated=%s failed=%s unsupported=%s requeued=%s",
+                                result["tried"], result["validated"], result["failed"],
+                                result["unsupported"], result["requeued"],
+                            )
+                            await asyncio.sleep(1.0)
+                            continue
+                    await asyncio.sleep(15)
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    logger.warning("History fetch pump error: %s: %s", type(exc).__name__, exc)
+                    await asyncio.sleep(10)
+        finally:
+            pass
 
     async def on_ready(self) -> None:
         logger.info("VCT Tracker online as %s", self.user)

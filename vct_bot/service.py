@@ -216,12 +216,15 @@ class VCTService:
             # Historical backfill: discovery pages + a small state-fetch
             # budget per cycle. Low priority: it never posts to Discord and
             # only runs inside the discovery loop.
-            try:
-                cycle = await self.backfill.run_cycle(now, title_id=title_id)
-                report.history = cycle.get("note") or cycle.get("error")
-            except Exception as exc:
-                logger.warning("History backfill step failed: %s: %s", type(exc).__name__, exc)
-                report.history = f"error: {type(exc).__name__}"
+            if getattr(self.backfill, "pump_active", False):
+                report.history = "managed by continuous backfill pump"
+            else:
+                try:
+                    cycle = await self.backfill.run_cycle(now, title_id=title_id)
+                    report.history = cycle.get("note") or cycle.get("error")
+                except Exception as exc:
+                    logger.warning("History backfill step failed: %s: %s", type(exc).__name__, exc)
+                    report.history = f"error: {type(exc).__name__}"
 
             # Silent backfill: resolve past-due approved matches in the current
             # discovery window without flooding the channel.

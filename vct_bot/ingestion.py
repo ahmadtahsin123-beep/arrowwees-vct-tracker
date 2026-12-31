@@ -19,6 +19,7 @@ The engine never posts to Discord and never creates reminders.
 """
 from __future__ import annotations
 
+import asyncio
 import calendar
 import logging
 import time
@@ -36,9 +37,12 @@ logger = logging.getLogger(__name__)
 
 # Retry delays for FAILED series (seconds): 1h, 6h, 24h, then 72h.
 RETRY_DELAYS = (3600, 6 * 3600, 24 * 3600, 72 * 3600)
+# Non-transient errors (for example GRID has no state for the series) are
+# retried quickly and become UNSUPPORTED after 4 attempts.
+PERMANENT_RETRY_SECONDS = 600
 DEFAULT_FETCH_BUDGET = 450
-DEFAULT_TIME_BUDGET = 240.0
-DEFAULT_DISCOVER_PAGES = 4
+DEFAULT_TIME_BUDGET = 480.0
+DEFAULT_DISCOVER_PAGES = 36
 # Transient GRID errors (rate limits, timeouts, 5xx) must not burn a series'
 # retry attempts: put the series back in the queue with a short delay.
 TRANSIENT_RETRY_SECONDS = 600
@@ -64,6 +68,9 @@ class HistoryBackfill:
         self.grid = grid
         self.settings = settings
         self.filter = competition_filter
+        self.pump_active = False
+        self._discover_lock = asyncio.Lock()
+        self._fetch_lock = asyncio.Lock()
 
     # ---- settings helpers -------------------------------------------------
     @property
@@ -208,7 +215,7 @@ class HistoryBackfill:
                 )
                 return "RETRY"
             attempts = int(row.get("ingest_attempts") or 0) + 1
-            delay = RETRY_DELAYS[min(attempts - 1, len(RETRY_DELAYS) - 1)]
+            delay = min(RETRY_DELAYS[min(attempts - 1, len(RETRY_DELAYS) - 1)], PERMANENT_RETRY_SECONDS)
             if attempts >= len(RETRY_DELAYS):
                 # GRID gave no usable state after every retry. Keep it out of
                 # the pending count so the queue can finish.
@@ -298,6 +305,34 @@ class HistoryBackfill:
                 await asyncio.sleep(0)
         return result
 
+    # ---- continuous pump helpers -----------------------------------------
+    async def pump_discover(self, title_id: str | None = None) -> dict[str, int]:
+        """Fetch at most 2 Central discovery pages. Used by the bot's
+        background pump so discovery runs at the GRID rate limit instead of
+        waiting for the 15-minute sync tick."""
+        out = {"pages": 0, "found": 0}
+        if self.grid is None or self.paused or self._start_dt() is None:
+            return out
+        now = utc_now()
+        self.ensure_partitions(now)
+        async with self._discover_lock:
+            if not self.db.list_partitions(("PENDING", "DISCOVERING")):
+                return out
+            tid = title_id or await self.grid.find_valorant_title_id()
+            pages, found = await self._discover(tid, max_pages=2, now=now)
+            self._update_cursor()
+            out.update(pages=pages, found=found)
+        return out
+
+    async def pump_fetch(self, *, budget: int = 80, time_budget: float = 25.0) -> dict[str, int]:
+        """Fetch a small batch of Series State rows. Shares the fetch lock
+        with run_cycle so no series is fetched twice at the same time."""
+        empty = {"tried": 0, "validated": 0, "failed": 0, "unsupported": 0, "requeued": 0}
+        if self.grid is None or self.paused or self._start_dt() is None:
+            return empty
+        async with self._fetch_lock:
+            return await self._fetch(utc_now(), budget=budget, time_budget=time_budget)
+
     # ---- cycle ------------------------------------------------------------
     async def run_cycle(
         self,
@@ -326,8 +361,10 @@ class HistoryBackfill:
             return summary
         try:
             title = title_id or await self.grid.find_valorant_title_id()
-            pages, found = await self._discover(title, max_pages=discover_pages, now=now)
-            fetched = await self._fetch(now, budget=series_budget, time_budget=time_budget)
+            async with self._discover_lock:
+                pages, found = await self._discover(title, max_pages=discover_pages, now=now)
+            async with self._fetch_lock:
+                fetched = await self._fetch(now, budget=series_budget, time_budget=time_budget)
             summary.update(pages=pages, found=found, **fetched, ok=True)
             self.db.set_setting("history_last_run", iso(now))
             self._update_cursor()

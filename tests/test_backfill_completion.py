@@ -47,6 +47,17 @@ class BackfillCompletionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(int(row["attempts"]), 0)
         self.assertIsNotNone(row["next_retry_at"])
 
+    async def test_permanent_failure_retries_after_ten_minutes(self):
+        self.db.upsert_series_ingest("s3", "DISCOVERED")
+        backfill = HistoryBackfill(self.db, _MissingStateGrid(), self.settings, self.filter)
+        outcome = await backfill._fetch_one(
+            {"id": "s3", "scheduled_at": None, "ingest_attempts": 0}, self.now
+        )
+        self.assertEqual(outcome, "FAILED")
+        row = self.db.get_series_ingest("s3")
+        self.assertEqual(row["state"], "FAILED")
+        self.assertTrue(str(row["next_retry_at"]).startswith("2026-12-31T20:10"))
+
     async def test_permanent_failure_becomes_unsupported_after_last_retry(self):
         self.db.upsert_series_ingest("s2", "FAILED", increment_attempts=True)
         backfill = HistoryBackfill(self.db, _MissingStateGrid(), self.settings, self.filter)

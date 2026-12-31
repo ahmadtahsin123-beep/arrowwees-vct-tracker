@@ -1,12 +1,19 @@
 # Changelog — ArrowWee's VCT Tracker
 
+## 2027-01-01 — Continuous historical backfill pump
+
+- **Discovery and fetch no longer wait for the 15-minute sync tick.** Two background loops keep walking Central Data pages and fetching Series State rows while the backfill is incomplete. Discovery uses the Central rate limit (about 19 pages/min) and fetch runs continuously until the queue is empty.
+- **Non-transient errors retry in 10 minutes** (was 1h/6h/24h/72h) and become UNSUPPORTED after 4 attempts, so series GRID has no state for stop blocking completion.
+- `sync_schedule()` skips its own backfill step while the pump is active.
+- **Tests:** 53 passed, 18 subtests passed.
+
 ## 2027-01-01 — Historical backfill finishes and reports progress honestly
 
 - **Coverage was stuck below 100%:** `Series State coverage` divided stored series by all discovered series, including series GRID has no state for. New `processed_percent` counts stored + GRID-unavailable series. `complete` now means discovery is done and no series is queued or waiting for retry.
 - **Profile coverage note:** shows `Series State coverage %`, `All series processed %`, queued/retry counts while work remains, and a clear note when the only gap is GRID-unavailable series.
 - **Rate limits no longer block series:** HTTP 429, GraphQL rate limit, timeouts, connection and 5xx errors put the series back as DISCOVERED with a 10-minute delay and do not use retry attempts. `list_ingest_candidates()` now respects `next_retry_at` for every state.
 - **Permanent failures:** after 4 failed attempts (1h/6h/24h/72h) a series becomes UNSUPPORTED, so the queue can finish. No busy loop.
-- **Faster catch-up:** fetch budget 450 series / 240 s per cycle (was 300 / 140 s), within GRID Open Access limits.
+- **Faster catch-up:** fetch budget 450 series / 480 s per cycle (was 300 / 140 s) and 36 discovery pages (was 4), within GRID Open Access limits.
 - **Fixed `/backfill status` and `/backfill coverage` "application did not respond":** both handlers now defer the reply before running DB queries.
 - **Tests:** added `tests/test_backfill_completion.py`.
 
