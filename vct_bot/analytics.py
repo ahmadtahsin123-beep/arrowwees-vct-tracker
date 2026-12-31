@@ -104,7 +104,55 @@ def _row_short_date(row: dict[str, Any]) -> str:
 
 
 def _rows_for_db(db: Any) -> list[dict[str, Any]]:
-    return db.list_match_rows(limit=500)
+    """All finished stored matches. No recent-500 cap: profiles use full history."""
+    return db.all_finished_match_rows()
+
+
+def period_bounds(period: str | None, now: datetime | None = None) -> tuple[str | None, str | None]:
+    """Return (start_iso, end_iso) for a period filter name."""
+    key = (period or "all").strip().lower()
+    if key in ("", "all", "career", "all_time"):
+        return None, None
+    now = now or utc_now()
+    if key in ("30d", "last30", "30 days"):
+        return (now - timedelta(days=30)).isoformat(), None
+    if key in ("90d", "last90", "90 days"):
+        return (now - timedelta(days=90)).isoformat(), None
+    if key in ("current_season", "season", "current"):
+        start = datetime(now.year, 1, 1, tzinfo=timezone.utc)
+        end = datetime(now.year + 1, 1, 1, tzinfo=timezone.utc)
+        return start.isoformat(), end.isoformat()
+    if key in ("previous_season", "last_season", "previous"):
+        start = datetime(now.year - 1, 1, 1, tzinfo=timezone.utc)
+        end = datetime(now.year, 1, 1, tzinfo=timezone.utc)
+        return start.isoformat(), end.isoformat()
+    return None, None
+
+
+def _row_matches_scheduled(row: dict[str, Any], start: str | None, end: str | None) -> bool:
+    when = str(row.get("scheduled_at") or "")
+    if start and when < start:
+        return False
+    if end and when >= end:
+        return False
+    return True
+
+
+def _row_matches_filters(
+    row: dict[str, Any],
+    *,
+    start: str | None = None,
+    end: str | None = None,
+    event: str | None = None,
+    region: str | None = None,
+) -> bool:
+    if not _row_matches_scheduled(row, start, end):
+        return False
+    if event and event.lower() not in str(row.get("event_name") or "").lower() and event.lower() not in str(row.get("tournament_name") or "").lower():
+        return False
+    if region and region not in ("All", "World") and str(row.get("region") or "") != region:
+        return False
+    return True
 
 
 # ---------------------------------------------------------------------------
@@ -112,7 +160,7 @@ def _rows_for_db(db: Any) -> list[dict[str, Any]]:
 # ---------------------------------------------------------------------------
 def compute_power_rankings(db: Any, region: str = "World", limit: int = 15) -> dict[str, Any]:
     """ArrowWee's Power Ranking: transparent Elo-like score from stored results."""
-    rows = [r for r in _rows_for_db(db) if r.get("status") == "finished"]
+    rows = db.all_finished_match_rows()
     rows.sort(key=lambda r: str(r.get("scheduled_at") or ""))
     wanted = (region or "World").strip()
     teams: dict[str, dict[str, Any]] = {}
@@ -178,22 +226,25 @@ def compute_power_rankings(db: Any, region: str = "World", limit: int = 15) -> d
 # ---------------------------------------------------------------------------
 # team profiles
 # ---------------------------------------------------------------------------
-def team_profile(db: Any, query: str, team_id: str | None = None) -> dict[str, Any] | None:
-    """Build a team profile from stored matches. Returns None when not found."""
+def team_profile(
+    db: Any,
+    query: str,
+    team_id: str | None = None,
+    *,
+    period: str | None = "all",
+    event: str | None = None,
+    region: str | None = None,
+    opponent: str | None = None,
+    map_filter: str | None = None,
+    now: datetime | None = None,
+) -> dict[str, Any] | None:
+    """Build a team profile from ALL stored matches (no recent-row limit)."""
     wanted = (query or "").strip().lower()
-    rows = _rows_for_db(db)
-
-    def matches_row(row: dict[str, Any]) -> bool:
-        if team_id and team_id in (str(row.get("team1_id") or ""), str(row.get("team2_id") or "")):
-            return True
-        if not wanted:
-            return False
-        return any(
-            wanted in str(row.get(field) or "").lower()
-            for field in ("team1_name", "team2_name", "team1_short", "team2_short")
-        )
-
-    matched = [r for r in rows if matches_row(r)]
+    matched: list[dict[str, Any]] = []
+    if team_id:
+        matched = db.team_matches(str(team_id), "")
+    if not matched and wanted:
+        matched = db.team_matches("", wanted)
     if not matched:
         return None
 
@@ -227,13 +278,32 @@ def team_profile(db: Any, query: str, team_id: str | None = None) -> dict[str, A
     name = str(name or query)
 
     selected: list[dict[str, Any]] = []
-    for row in rows:
+    for row in matched:
         if resolved_id and resolved_id in (str(row.get("team1_id") or ""), str(row.get("team2_id") or "")):
             selected.append(row)
         elif str(row.get("team1_name") or "").lower() == name.lower() or str(row.get("team2_name") or "").lower() == name.lower():
             selected.append(row)
+    if not selected:
+        selected = matched
 
-    finished = sorted([r for r in selected if r.get("status") == "finished"], key=lambda r: str(r.get("scheduled_at") or ""), reverse=True)
+    def _opponent_name(row: dict[str, Any]) -> str:
+        if resolved_id:
+            if str(row.get("team1_id") or "") == resolved_id:
+                return str(row.get("team2_name") or "")
+            if str(row.get("team2_id") or "") == resolved_id:
+                return str(row.get("team1_name") or "")
+        if str(row.get("team1_name") or "").lower() == name.lower():
+            return str(row.get("team2_name") or "")
+        return str(row.get("team1_name") or "")
+
+    start_iso, end_iso = period_bounds(period, now)
+    filtered = [
+        r for r in selected
+        if _row_matches_filters(r, start=start_iso, end=end_iso, event=event, region=region)
+        and (not opponent or opponent.lower() in _opponent_name(r).lower())
+    ]
+
+    finished = sorted([r for r in filtered if r.get("status") == "finished"], key=lambda r: str(r.get("scheduled_at") or ""), reverse=True)
     upcoming = sorted(
         [r for r in selected if r.get("status") in ("upcoming", "live", "postponed")],
         key=lambda r: str(r.get("scheduled_at") or ""),
@@ -245,11 +315,10 @@ def team_profile(db: Any, query: str, team_id: str | None = None) -> dict[str, A
     events: Counter[str] = Counter()
     region_votes: Counter[str] = Counter()
 
-    for row in selected:
-        if row.get("status") == "finished":
-            events[str(row.get("event_name") or "VCT Event")] += 1
-            if row.get("region") and row.get("region") != "Unknown":
-                region_votes[str(row["region"])] += 1
+    for row in finished:
+        events[str(row.get("event_name") or "VCT Event")] += 1
+        if row.get("region") and row.get("region") != "Unknown":
+            region_votes[str(row["region"])] += 1
 
     for row in reversed(finished):
         side = _team_side(row, resolved_id, name)
@@ -268,6 +337,8 @@ def team_profile(db: Any, query: str, team_id: str | None = None) -> dict[str, A
             continue
         for game in db.get_games(row["id"]):
             map_name = str(game.get("map_name") or "Unknown")
+            if map_filter and map_filter.lower() not in ("all", map_name.lower()):
+                continue
             score1, score2 = int(game.get("team1_score") or 0), int(game.get("team2_score") or 0)
             team_score, opp_score = (score1, score2) if side == 1 else (score2, score1)
             entry = map_stats[map_name]
@@ -279,13 +350,10 @@ def team_profile(db: Any, query: str, team_id: str | None = None) -> dict[str, A
             elif team_score < opp_score:
                 entry["losses"] += 1
 
-    # Player aggregates for this team from stored player stats.
-    stats_rows = db.all_stats_rows()
-    team_rows = [
-        r for r in stats_rows
-        if (resolved_id and str(r.get("player_team_id") or "") == resolved_id)
-        or str(r.get("team_name") or "").lower() == name.lower()
-    ]
+    # Player aggregates for this team from stored player stats (SQL filtered).
+    finished_ids = {str(r["id"]) for r in finished}
+    stats_rows = db.team_stat_rows(resolved_id, name)
+    team_rows = [r for r in stats_rows if str(r.get("match_id")) in finished_ids]
     player_aggs: dict[str, dict[str, Any]] = {}
     for r in team_rows:
         key = str(r.get("player_id") or r.get("player_name") or "unknown")
@@ -339,6 +407,11 @@ def team_profile(db: Any, query: str, team_id: str | None = None) -> dict[str, A
         "rank": rank["rank"] if rank else None,
         "rating": rank["rating"] if rank else None,
         "rating_total_teams": rankings["total_teams"],
+        "filters": {
+            "period": period or "all", "event": event, "region": region,
+            "opponent": opponent, "map": map_filter,
+        },
+        "all_time_played": sum(1 for r in selected if r.get("status") == "finished"),
     }
 
 
@@ -364,8 +437,8 @@ def _aggregate_player_rows(rows: list[dict[str, Any]], group_key: str = "player"
             "maps": set(), "match_ids": set(),
             "rounds": 0, "kills": 0, "deaths": 0, "assists": 0, "headshots": 0,
             "damage": 0, "damage_taken": 0, "first_kills": 0,
-            "map_rows": defaultdict(lambda: {"maps": 0, "maps_set": set(), "rounds": 0, "kills": 0, "deaths": 0, "assists": 0, "damage": 0, "first_kills": 0}),
-            "agent_rows": defaultdict(lambda: {"maps_set": set(), "rounds": 0, "kills": 0, "deaths": 0, "assists": 0, "damage": 0, "first_kills": 0}),
+            "map_rows": defaultdict(lambda: {"maps": 0, "maps_set": set(), "rounds": 0, "kills": 0, "deaths": 0, "assists": 0, "damage": 0, "first_kills": 0, "wins": 0}),
+            "agent_rows": defaultdict(lambda: {"maps_set": set(), "rounds": 0, "kills": 0, "deaths": 0, "assists": 0, "damage": 0, "first_kills": 0, "wins": 0}),
         })
         team_name = str(r.get("team_name") or "")
         agent = str(r.get("agent") or "Unknown")
@@ -394,6 +467,7 @@ def _aggregate_player_rows(rows: list[dict[str, Any]], group_key: str = "player"
         agg["damage_taken"] += int(r.get("damage_taken") or 0)
         agg["first_kills"] += first_kill
         map_name = str(r.get("map_name") or "Unknown")
+        won_map = bool(str(r.get("map_winner_team_id") or "")) and str(r.get("map_winner_team_id") or "") == str(r.get("player_team_id") or "")
         m = agg["map_rows"][map_name]
         m["maps_set"].add(map_key)
         m["rounds"] += rounds
@@ -402,6 +476,8 @@ def _aggregate_player_rows(rows: list[dict[str, Any]], group_key: str = "player"
         m["assists"] += assists
         m["damage"] += damage
         m["first_kills"] += first_kill
+        if won_map:
+            m["wins"] += 1
         a = agg["agent_rows"][agent]
         a["maps_set"].add(map_key)
         a["rounds"] += rounds
@@ -410,6 +486,8 @@ def _aggregate_player_rows(rows: list[dict[str, Any]], group_key: str = "player"
         a["assists"] += assists
         a["damage"] += damage
         a["first_kills"] += first_kill
+        if won_map:
+            a["wins"] += 1
     return aggs
 
 
@@ -456,21 +534,65 @@ def _metric_value(metrics: dict[str, Any], metric: str) -> float | None:
     }.get(metric)
 
 
-def player_profile(db: Any, query: str, player_id: str | None = None) -> dict[str, Any] | None:
-    rows = db.all_stats_rows()
+def _find_player_id(db: Any, query: str) -> str:
+    """Resolve a player nickname to a stable GRID player ID (exact first)."""
     wanted = (query or "").strip().lower()
-    comment = "player_id" if player_id else "name"
+    if not wanted:
+        return ""
+    row = db._fetchone(
+        "SELECT player_id FROM player_stats WHERE lower(name)=? GROUP BY player_id ORDER BY COUNT(*) DESC LIMIT 1",
+        (wanted,),
+    )
+    if row:
+        return str(row["player_id"])
+    row = db._fetchone(
+        "SELECT player_id FROM player_stats WHERE lower(name) LIKE ? GROUP BY player_id ORDER BY COUNT(*) DESC LIMIT 1",
+        (f"%{wanted}%",),
+    )
+    return str(row["player_id"]) if row else ""
+
+
+def player_profile(
+    db: Any,
+    query: str,
+    player_id: str | None = None,
+    *,
+    period: str | None = "all",
+    event: str | None = None,
+    region: str | None = None,
+    team: str | None = None,
+    agent: str | None = None,
+    recent_limit: int | None = 10,
+    now: datetime | None = None,
+) -> dict[str, Any] | None:
+    """Build a player career profile from ALL stored matches (SQL filtered)."""
+    wanted = (query or "").strip().lower()
+    resolved_id = str(player_id or "")
     selected: list[dict[str, Any]] = []
     display_name = query
-    if player_id:
-        selected = [r for r in rows if str(r.get("player_id") or "") == str(player_id)]
-        if selected:
-            display_name = str(selected[0].get("player_name") or query)
+    if resolved_id:
+        selected = db.player_stat_rows(player_id=resolved_id)
     if not selected and wanted:
-        exact = [r for r in rows if str(r.get("player_name") or "").lower() == wanted]
-        selected = exact or [r for r in rows if wanted in str(r.get("player_name") or "").lower()]
-        if selected:
-            display_name = str(selected[0].get("player_name") or query)
+        selected = db.player_stat_rows(name=wanted)
+        if not selected:
+            resolved_id = _find_player_id(db, wanted)
+            if resolved_id:
+                selected = db.player_stat_rows(player_id=resolved_id)
+    if not selected:
+        return None
+    display_name = str(selected[0].get("player_name") or query)
+    start_iso, end_iso = period_bounds(period, now)
+
+    def _keep(r: dict[str, Any]) -> bool:
+        if not _row_matches_filters(r, start=start_iso, end=end_iso, event=event, region=region):
+            return False
+        if team and team.lower() not in str(r.get("team_name") or "").lower():
+            return False
+        if agent and agent.lower() != "all" and str(r.get("agent") or "").lower() != agent.lower():
+            return False
+        return True
+
+    selected = [r for r in selected if _keep(r)]
     if not selected:
         return None
 
@@ -485,8 +607,10 @@ def player_profile(db: Any, query: str, player_id: str | None = None) -> dict[st
         entry = by_match.setdefault(str(r.get("match_id")), {
             "match_id": r.get("match_id"), "event_name": r.get("event_name"),
             "scheduled_at": r.get("scheduled_at"), "team_name": r.get("team_name"),
+            "team1_id": r.get("team1_id"), "team2_id": r.get("team2_id"),
             "team1_name": r.get("team1_name"), "team2_name": r.get("team2_name"),
             "series1": r.get("series1"), "series2": r.get("series2"),
+            "winner_team_id": r.get("winner_team_id"), "player_team_id": r.get("player_team_id"),
             "kills": 0, "deaths": 0, "assists": 0, "damage": 0, "rounds": 0, "maps": set(),
         })
         entry["kills"] += int(r.get("kills") or 0)
@@ -495,23 +619,46 @@ def player_profile(db: Any, query: str, player_id: str | None = None) -> dict[st
         entry["damage"] += int(r.get("damage_dealt") or 0)
         entry["rounds"] += int(r.get("rounds_played") or 0)
         entry["maps"].add(r.get("map_name"))
+
+    total_matches = len(by_match)
+    wins = losses = 0
+    for entry in by_match.values():
+        winner_id = str(entry.get("winner_team_id") or "")
+        p_team = str(entry.get("player_team_id") or "")
+        t1, t2 = str(entry.get("team1_id") or ""), str(entry.get("team2_id") or "")
+        if winner_id and p_team and p_team in (t1, t2):
+            if winner_id == p_team:
+                wins += 1
+            else:
+                losses += 1
+    ordered = sorted(by_match.values(), key=lambda e: str(e.get("scheduled_at") or ""), reverse=True)
+    limit = recent_limit or total_matches
     recent = []
-    for entry in sorted(by_match.values(), key=lambda e: str(e.get("scheduled_at") or ""), reverse=True)[:10]:
+    for entry in ordered[:max(0, int(limit))]:
         adr = _safe_div(entry["damage"], entry["rounds"])
         kd = _safe_div(entry["kills"], entry["deaths"])
+        winner_id = str(entry.get("winner_team_id") or "")
+        p_team = str(entry.get("player_team_id") or "")
+        result = None
+        if winner_id and p_team in (str(entry.get("team1_id") or ""), str(entry.get("team2_id") or "")):
+            result = "W" if winner_id == p_team else "L"
         recent.append({
             "match_id": entry["match_id"], "event_name": entry["event_name"],
             "scheduled_at": entry["scheduled_at"], "team_name": entry["team_name"],
             "team1_name": entry["team1_name"], "team2_name": entry["team2_name"],
-            "series1": entry["series1"], "series2": entry["series2"],
+            "series1": entry["series1"], "series2": entry["series2"], "result": result,
             "maps": len(entry["maps"]), "kills": entry["kills"], "deaths": entry["deaths"],
             "assists": entry["assists"], "adr": _round(adr, 1), "kd": _round(kd, 2),
         })
 
+    total_maps = len(agg["maps"])
     maps = []
     for map_name, m in agg["map_rows"].items():
+        map_count = len(m["maps_set"])
         maps.append({
-            "map_name": map_name, "maps": len(m["maps_set"]),
+            "map_name": map_name, "maps": map_count,
+            "wins": m.get("wins", 0),
+            "win_rate": _round(_safe_div(m.get("wins", 0), map_count) * 100, 1) if map_count else None,
             "adr": _round(_safe_div(m["damage"], m["rounds"]), 1),
             "kd": _round(_safe_div(m["kills"], m["deaths"]), 2),
             "kills": m["kills"], "deaths": m["deaths"], "assists": m["assists"],
@@ -521,8 +668,12 @@ def player_profile(db: Any, query: str, player_id: str | None = None) -> dict[st
 
     agents = []
     for agent_name, a in agg["agent_rows"].items():
+        agent_maps = len(a["maps_set"])
         agents.append({
-            "agent": agent_name, "maps": len(a["maps_set"]),
+            "agent": agent_name, "maps": agent_maps,
+            "usage": _round(_safe_div(agent_maps, total_maps) * 100, 1) if total_maps else None,
+            "wins": a.get("wins", 0),
+            "win_rate": _round(_safe_div(a.get("wins", 0), agent_maps) * 100, 1) if agent_maps else None,
             "adr": _round(_safe_div(a["damage"], a["rounds"]), 1),
             "kd": _round(_safe_div(a["kills"], a["deaths"]), 2),
             "kills": a["kills"], "deaths": a["deaths"], "assists": a["assists"],
@@ -552,6 +703,7 @@ def player_profile(db: Any, query: str, player_id: str | None = None) -> dict[st
         events.append({"event": event_name, "matches": len(match_ids)})
     events.sort(key=lambda e: (-e["matches"], e["event"]))
 
+    dates = sorted(str(r.get("scheduled_at") or "")[:10] for r in selected if r.get("scheduled_at"))
     return {
         "id": agg["player_id"],
         "name": display_name,
@@ -559,13 +711,40 @@ def player_profile(db: Any, query: str, player_id: str | None = None) -> dict[st
         "metrics": metrics,
         "metrics_by_agent": aggs,
         "recent": recent,
+        "recent_limit": recent_limit,
+        "total_matches": total_matches,
+        "record": {
+            "wins": wins, "losses": losses,
+            "win_rate": _round(_safe_div(wins, wins + losses) * 100, 1) if wins + losses else None,
+        },
+        "first_seen": dates[0] if dates else None,
+        "last_seen": dates[-1] if dates else None,
         "maps": maps,
         "agents": agents,
         "career_teams": career_teams,
         "events": events,
         "events_unique": sorted(agg["events"]),
         "agent_rows": agents,
+        "filters": {"period": period or "all", "event": event, "region": region, "team": team, "agent": agent},
     }
+
+
+def _stats_where(region, map_name, agent, event, team, since_iso):
+    where = ["m.status='finished'"]
+    params: list[Any] = []
+    if region and region not in ("All", "World"):
+        where.append("m.region=?"); params.append(region)
+    if map_name and map_name != "All":
+        where.append("lower(g.map_name)=?"); params.append(map_name.lower())
+    if agent and agent != "All":
+        where.append("lower(COALESCE(p.agent,''))=?"); params.append(agent.lower())
+    if event and event != "All":
+        where.append("lower(m.event_name) LIKE ?"); params.append(f"%{event.lower()}%")
+    if team and team != "All":
+        where.append("lower(p.team_name) LIKE ?"); params.append(f"%{team.lower()}%")
+    if since_iso:
+        where.append("m.scheduled_at >= ?"); params.append(since_iso)
+    return " AND ".join(where), params
 
 
 def stats_explorer(
@@ -583,81 +762,99 @@ def stats_explorer(
     now: datetime | None = None,
 ) -> dict[str, Any]:
     now = now or utc_now()
-    rows = db.all_stats_rows()
-    filtered: list[dict[str, Any]] = []
-    cutoff = now - timedelta(days=days) if days else None
-
-    for r in rows:
-        if region and region not in ("All", "World"):
-            if str(r.get("region") or "") != region:
-                continue
-        if map_name and map_name != "All" and str(r.get("map_name") or "").lower() != map_name.lower():
-            continue
-        if agent and agent != "All" and str(r.get("agent") or "").lower() != agent.lower():
-            continue
-        if event and event != "All" and event.lower() not in str(r.get("event_name") or "").lower():
-            continue
-        if team and team != "All" and team.lower() not in str(r.get("team_name") or "").lower():
-            continue
-        if cutoff:
-            scheduled = parse_dt(r.get("scheduled_at"))
-            if scheduled and scheduled < cutoff:
-                continue
-        filtered.append(r)
-
+    since_iso = (now - timedelta(days=days)).astimezone(timezone.utc).isoformat() if days else None
     metric = metric if metric in METRICS else "kd"
+    where_sql, where_params = _stats_where(region, map_name, agent, event, team, since_iso)
+    base_from = (
+        "FROM player_stats p JOIN games g ON g.match_id=p.match_id AND g.game_number=p.game_number "
+        "JOIN matches m ON m.id=p.match_id WHERE " + where_sql
+    )
+    match_count = int((db._fetchone("SELECT COUNT(DISTINCT m.id) AS n " + base_from, where_params) or {}).get("n") or 0)
+    filters = {"region": region, "map": map_name, "agent": agent, "days": days, "event": event, "team": team}
+
     if metric == "agent_usage":
-        aggs = _aggregate_player_rows(filtered, "agent")
+        sql = (
+            "SELECT COALESCE(p.agent,'Unknown') AS agent, "
+            "COUNT(DISTINCT p.match_id || ':' || p.game_number) AS maps, "
+            "COUNT(DISTINCT p.match_id) AS matches, SUM(p.rounds_played) AS rounds, "
+            "SUM(p.kills) AS kills, SUM(p.deaths) AS deaths, SUM(p.assists) AS assists, "
+            "SUM(p.damage_dealt) AS damage, SUM(p.headshots) AS headshots, "
+            "SUM(CASE WHEN p.first_kill = 1 THEN 1 ELSE 0 END) AS first_kills " + base_from + " GROUP BY COALESCE(p.agent,'Unknown')"
+        )
+        rows = db._fetchall(sql, where_params)
         result_rows = []
-        for agg in aggs.values():
-            metrics = player_metrics(agg)
-            if metrics["maps"] < max(1, min_maps):
+        for r in rows:
+            maps = int(r["maps"] or 0)
+            if maps < max(1, min_maps):
                 continue
+            rounds = int(r["rounds"] or 0)
             result_rows.append({
-                "name": agg["name"], "team": "All teams", "agents": agg["name"],
-                "value": metrics["maps"], "maps": metrics["maps"], "rounds": metrics["rounds"],
-                "kills": metrics["kills"], "deaths": metrics["deaths"], "assists": metrics["assists"],
-                "adr": metrics["adr"], "kd": metrics["kd"],
+                "name": r["agent"], "team": "All teams", "agents": r["agent"],
+                "value": maps, "maps": maps, "rounds": rounds,
+                "kills": int(r["kills"] or 0), "deaths": int(r["deaths"] or 0),
+                "assists": int(r["assists"] or 0),
+                "adr": _round(_safe_div(int(r["damage"] or 0), rounds), 1),
+                "kd": _round(_safe_div(int(r["kills"] or 0), int(r["deaths"] or 0)), 2),
             })
         result_rows.sort(key=lambda r: (-r["value"], r["name"].lower()))
         return {
             "metric": metric, "metric_label": METRICS[metric]["label"], "formula": METRICS[metric]["formula"],
             "rows": result_rows[:limit], "total_players": len(result_rows),
-            "matches": len({r.get("match_id") for r in filtered}),
-            "filters": {"region": region, "map": map_name, "agent": agent, "days": days, "event": event, "team": team},
-            "min_maps": min_maps,
+            "matches": match_count, "filters": filters, "min_maps": min_maps,
         }
 
-    aggs = _aggregate_player_rows(filtered, "player")
+    rows = db.aggregate_players_sql(
+        region=region, map_name=map_name, agent=agent,
+        event_like=event, team_like=team, since_iso=since_iso,
+    )
     result_rows = []
-    for agg in aggs.values():
-        metrics = player_metrics(agg)
-        if metrics["maps"] < max(1, min_maps):
+    for r in rows:
+        maps = int(r["maps"] or 0)
+        if maps < max(1, min_maps):
             continue
+        rounds = int(r["rounds"] or 0)
+        kills, deaths = int(r["kills"] or 0), int(r["deaths"] or 0)
+        assists, damage = int(r["assists"] or 0), int(r["damage"] or 0)
+        headshots, first_kills = int(r["headshots"] or 0), int(r["first_kills"] or 0)
+        metrics = {
+            "maps": maps, "matches": int(r["matches"] or 0), "rounds": rounds,
+            "kills": kills, "deaths": deaths, "assists": assists, "damage": damage,
+            "headshots": headshots, "first_kills": first_kills,
+            "kd": _round(_safe_div(kills, deaths), 2),
+            "adr": _round(_safe_div(damage, rounds), 1),
+            "kpr": _round(_safe_div(kills, rounds), 2),
+            "apr": _round(_safe_div(assists, rounds), 2),
+            "fk_per_map": _round(_safe_div(first_kills, maps), 2),
+            "hs_per_map": _round(_safe_div(headshots, maps), 1),
+        }
         value = _metric_value(metrics, metric)
         if value is None:
             continue
+        agent_row = db._fetchone(
+            "SELECT COALESCE(p.agent,'Unknown') AS agent " + base_from + " AND p.player_id=? "
+            "GROUP BY COALESCE(p.agent,'Unknown') ORDER BY COUNT(*) DESC LIMIT 1",
+            [*where_params, str(r["player_id"])],
+        )
         result_rows.append({
-            "name": agg["name"], "team": metrics["team"], "agents": metrics["top_agent"],
-            "value": value, "maps": metrics["maps"], "rounds": metrics["rounds"],
-            "kills": metrics["kills"], "deaths": metrics["deaths"], "assists": metrics["assists"],
+            "name": str(r["player_name"] or "Unknown"),
+            "team": str(r.get("team") or "Unknown"),
+            "agents": str((agent_row or {}).get("agent") or "—"),
+            "value": value, "maps": maps, "rounds": rounds,
+            "kills": kills, "deaths": deaths, "assists": assists,
             "adr": metrics["adr"], "kd": metrics["kd"],
         })
     result_rows.sort(key=lambda r: (-r["value"], r["name"].lower()))
     return {
         "metric": metric, "metric_label": METRICS[metric]["label"], "formula": METRICS[metric]["formula"],
         "rows": result_rows[:limit], "total_players": len(result_rows),
-        "matches": len({r.get("match_id") for r in filtered}),
-        "filters": {"region": region, "map": map_name, "agent": agent, "days": days, "event": event, "team": team},
-        "min_maps": min_maps,
+        "matches": match_count, "filters": filters, "min_maps": min_maps,
     }
 
 
 def filter_options(db: Any) -> dict[str, list[str]]:
-    rows = db.all_stats_rows()
-    agents = sorted({str(r.get("agent")) for r in rows if r.get("agent") and r.get("agent") != "None"})
-    maps = sorted({str(r.get("map_name")) for r in rows if r.get("map_name")})
-    regions = sorted({str(r.get("region")) for r in rows if r.get("region") and r.get("region") != "Unknown"})
+    agents = [r["agent"] for r in db._fetchall("SELECT DISTINCT agent FROM player_stats WHERE agent IS NOT NULL AND agent != '' ORDER BY agent") if r.get("agent")]
+    maps = [r["map_name"] for r in db._fetchall("SELECT DISTINCT map_name FROM games WHERE map_name != '' ORDER BY map_name") if r.get("map_name")]
+    regions = [r["region"] for r in db._fetchall("SELECT DISTINCT region FROM matches WHERE status='finished' AND region NOT IN ('', 'Unknown') ORDER BY region") if r.get("region")]
     return {"agents": agents, "maps": maps, "regions": regions}
 
 
@@ -668,19 +865,14 @@ def event_overview(db: Any, query: str) -> dict[str, Any] | None:
     query = (query or "").strip()
     if not query:
         return None
-    rows = _rows_for_db(db)
     wanted = query.lower()
-
-    def matches_row(row: dict[str, Any]) -> bool:
-        return wanted in str(row.get("event_name") or "").lower() or wanted in str(row.get("tournament_name") or "").lower()
-
-    matched = [r for r in rows if matches_row(r)]
+    matched = db.event_matches(query)
     canonical = ""
     if matched:
         votes = Counter(str(r.get("event_name") or "") for r in matched)
         canonical = votes.most_common(1)[0][0]
         rows = [
-            r for r in rows
+            r for r in matched
             if str(r.get("event_name") or "").lower() == canonical.lower()
             or wanted in str(r.get("tournament_name") or "").lower()
         ]
@@ -720,8 +912,8 @@ def event_overview(db: Any, query: str) -> dict[str, Any] | None:
         entry["position"] = idx
         entry["map_diff"] = entry["map_wins"] - entry["map_losses"]
 
-    match_ids = {str(r["id"]) for r in rows}
-    stats_rows = [r for r in db.all_stats_rows() if str(r.get("match_id")) in match_ids]
+    match_ids = sorted({str(r["id"]) for r in rows})
+    stats_rows = db.stats_rows_for_matches(match_ids)
     player_aggs = _aggregate_player_rows(stats_rows, "player")
     top_players = []
     for agg in player_aggs.values():
@@ -767,23 +959,32 @@ def compare_teams(db: Any, team_a: str, team_b: str) -> dict[str, Any]:
     if a and b:
         names_a = {a["name"].lower(), (a.get("short") or "").lower()} - {""}
         names_b = {b["name"].lower(), (b.get("short") or "").lower()} - {""}
-        for row in _rows_for_db(db):
+        id_a, id_b = str(a.get("id") or ""), str(b.get("id") or "")
+        for row in db.team_matches(id_a, a["name"]):
+            if row.get("status") != "finished":
+                continue
             t1, t2 = _team_names(row)
             t1l, t2l = t1.lower(), t2.lower()
-            if (t1l in names_a and t2l in names_b) or (t1l in names_b and t2l in names_a):
+            t1_id, t2_id = str(row.get("team1_id") or ""), str(row.get("team2_id") or "")
+            a_here = (id_a and id_a in (t1_id, t2_id)) or t1l in names_a or t2l in names_a
+            b_here = (id_b and id_b in (t1_id, t2_id)) or t1l in names_b or t2l in names_b
+            if a_here and b_here:
                 head_to_head.append(row)
         head_to_head.sort(key=lambda r: str(r.get("scheduled_at") or ""), reverse=True)
     return {"a": a, "b": b, "head_to_head": head_to_head[:10]}
 
 
 def _player_agg_for(db: Any, query: str, player_id: str | None = None) -> dict[str, Any] | None:
-    rows = db.all_stats_rows()
     wanted = (query or "").strip().lower()
+    selected: list[dict[str, Any]] = []
     if player_id:
-        selected = [r for r in rows if str(r.get("player_id") or "") == str(player_id)]
-    else:
-        exact = [r for r in rows if str(r.get("player_name") or "").lower() == wanted]
-        selected = exact or [r for r in rows if wanted in str(r.get("player_name") or "").lower()]
+        selected = db.player_stat_rows(player_id=str(player_id))
+    if not selected and wanted:
+        selected = db.player_stat_rows(name=wanted)
+        if not selected:
+            pid = _find_player_id(db, wanted)
+            if pid:
+                selected = db.player_stat_rows(player_id=pid)
     if not selected:
         return None
     aggs = _aggregate_player_rows(selected, "player")
@@ -812,18 +1013,18 @@ def compare_players(db: Any, player_a: str, player_b: str) -> dict[str, Any]:
 def search_local(db: Any, query: str, limit: int = 6) -> dict[str, Any]:
     q = (query or "").strip().lower()
     if not q:
-        return {"teams": [], "players": [], "events": [], "matches": []}
+        return {"teams": [], "players": [], "events": [], "matches": [], "maps": [], "regions": []}
     teams = [name for name in db.distinct_team_names() if q in name.lower()][:limit]
     players = [name for name in db.distinct_player_names() if q in name.lower()][:limit]
     events = [name for name in db.distinct_event_names() if q in name.lower()][:limit]
-    matches = []
-    for row in _rows_for_db(db):
-        if q in str(row.get("id") or "").lower() or q in str(row.get("team1_name") or "").lower() or q in str(row.get("team2_name") or "").lower():
-            matches.append({
-                "id": row.get("id"), "team1_name": row.get("team1_name"),
-                "team2_name": row.get("team2_name"), "scheduled_at": row.get("scheduled_at"),
-                "status": row.get("status"), "event_name": row.get("event_name"),
-            })
-            if len(matches) >= limit:
-                break
-    return {"teams": teams, "players": players, "events": events, "matches": matches}
+    matches = [
+        {
+            "id": row.get("id"), "team1_name": row.get("team1_name"),
+            "team2_name": row.get("team2_name"), "scheduled_at": row.get("scheduled_at"),
+            "status": row.get("status"), "event_name": row.get("event_name"),
+        }
+        for row in db.search_matches(q, limit)
+    ]
+    maps = [m["name"] for m in db._fetchall("SELECT DISTINCT map_name name FROM games WHERE lower(map_name) LIKE ? ORDER BY map_name LIMIT ?", (f"%{q}%", limit))]
+    regions = [r for r in REGIONS if q in r.lower()][:limit]
+    return {"teams": teams, "players": players, "events": events, "matches": matches, "maps": maps, "regions": regions}

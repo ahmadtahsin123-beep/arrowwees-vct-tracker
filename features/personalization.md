@@ -1,44 +1,16 @@
-# Personalization: Favorites, Alerts and Search
+# Personalization & Watchlists
 
-## Favorites
+Status: IMPLEMENTED AND TESTED (data); view: IMPLEMENTED, AWAITING LIVE CHECK.
 
-- **Follow Team** button on every team panel (`/vct team`).
-- **Follow Player** button on every player panel (`/vct player`).
-- `/vct favorites` lists the member's followed teams and players; a select menu
-  removes a favorite.
-- Stored per Discord user in the `favorites` table (`user_id`, `kind`, `key`,
-  `label`).
-- Follow buttons toggle the state and confirm ephemerally.
+## Commands
+- `/vct follow kind name` — follow a team, player, event, region or map (toggles).
+- `/vct unfollow kind [name]` — remove one follow or all follows of a kind.
+- `/vct favorites` — list followed items with remove buttons.
+- `/vct me` — personal home: followed items, next favourite matches (major and lower-tier stored matches of followed teams), recent favourite results, Pick'em points/rank, notification prefs, recently viewed profiles. Buttons: toggle followed results, toggle weekly digest, pause/resume notifications, delete my data, open Pick'em.
+- `/vct follow` and `/vct me` replies are ephemeral; data is keyed by Discord user ID only.
 
-## Alerts
+## Storage
+`favorites` (existing), `user_prefs`, `user_recent`, `pickem_predictions`, `match_votes`, `notifications_sent`. Delete My Data removes prefs, favourites, predictions, champion picks, MVP votes, recent views and notification dedup rows.
 
-- The existing self-selectable alert role panel in `#vct-live-centre` is kept
-  (`vct:alerts:*` handled in `VCTBot.on_interaction`).
-- `/vct alerts` shows the same role buttons ephemerally for the member.
-- `/vct admin alerts` (alias of `setup-alerts`) re-posts or refreshes the panel.
-- 15-minute match reminders still ping the selected role only; @everyone and
-  user mentions remain blocked.
-
-## Search and discovery
-
-- `/vct search query` searches stored teams/players/events/matches and cached
-  GRID team/player results. Results open through select menus.
-- Dashboard **Search**, **Teams**, **Players** buttons open modals with the same
-  search/panel behaviour.
-- Slash-command autocomplete: `/vct team`, `/vct player`, `/vct event`,
-  `/vct match`, `/vct compare`, `/vct rankings` use local cached indexes (no API
-  call during typing).
-
-## Limitations
-
-- Followed-team DM notifications and per-user notification frequency are not
-  implemented; match alerts continue through Discord roles (opt-in).
-- Region and event favorites are supported by the table schema but no UI button
-  exists yet.
-- `/vct favorites` is shown in the dashboard/panel framework, not yet linked
-  from quick-nav buttons.
-
-## State
-
-PARTIALLY IMPLEMENTED (favorites, role alerts, search complete; personalized
-DM alerts not built).
+## Followed player/event notifications
+Followed team result DMs are implemented. Followed-player appearance and event-start notifications are not separate jobs yet (PARTIALLY IMPLEMENTED); reminder roles cover match reminders.

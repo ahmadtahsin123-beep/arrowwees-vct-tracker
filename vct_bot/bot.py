@@ -2,18 +2,21 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 
 import discord
 from discord import app_commands
 from discord.ext import tasks
 
-from . import analytics, panels
+from . import analytics, backup, intelligence, panels, product_panels, product_service, product_store
 from .competitions import clean_event_name
+from .components_v2 import build_dashboard_v2
 from .config import Settings
 from .database import Database
-from .models import MatchRecord, utc_now
+from .entitlements import Entitlements
+from .models import MatchRecord, iso, utc_now
+from .product_ui import MeView, MvpView, PickemView
 from .platform import PlatformService
 from .render import (
     ButtonSpec,
@@ -60,7 +63,10 @@ class VCTBot(discord.Client):
         self._poll_task = tasks.loop(seconds=max(15, settings.poll_interval_seconds))(self._poll_once)
         self._discovery_task = tasks.loop(seconds=max(60, settings.discovery_interval_seconds))(self._discover_once)
         self._dashboard_task = tasks.loop(seconds=self._dashboard_interval())(self._dashboard_once)
-        for task in (self._poll_task, self._discovery_task, self._dashboard_task):
+        self._backup_task = tasks.loop(hours=24)(self._backup_once)
+        self._digest_task = tasks.loop(hours=6)(self._digest_once)
+        self.entitlements = Entitlements(db)
+        for task in (self._poll_task, self._discovery_task, self._dashboard_task, self._backup_task, self._digest_task):
             task.before_loop(self._wait_ready)
 
     async def _wait_ready(self) -> None:
@@ -149,6 +155,74 @@ class VCTBot(discord.Client):
         except Exception:
             logger.exception("Dashboard refresh failed")
 
+    async def _digest_once(self) -> None:
+        """Optional weekly digest post (admin opt-in via /vct admin digest_setup)."""
+        try:
+            if str(self.db.get_setting("weekly_digest_enabled") or "0") not in ("1", "true", "True"):
+                return
+            last = self.db.get_setting("last_weekly_digest")
+            if last and (utc_now() - datetime.fromisoformat(str(last))).total_seconds() < 6.5 * 86400:
+                return
+            channel_id = self.db.get_setting("digest_channel_id")
+            channel = self.get_channel(int(channel_id)) if channel_id else self.target_channel()
+            if not isinstance(channel, discord.TextChannel):
+                return
+            data = intelligence.weekly_digest(self.db, days=7)
+            card = product_panels.render_digest_panel(data)
+            await channel.send(embed=embed_from_card(card), allowed_mentions=discord.AllowedMentions.none())
+            self.db.set_setting("last_weekly_digest", iso(utc_now()))
+            self.db.log_delivery(None, "digest", "ok", "weekly digest posted")
+        except Exception:
+            logger.exception("Weekly digest failed")
+
+    async def send_followed_notifications(self) -> int:
+        """DM opted-in followers when a major match involving their team finishes (deduplicated)."""
+        sent = 0
+        try:
+            since = iso(utc_now() - timedelta(hours=24))
+            rows = self.db._fetchall(
+                "SELECT * FROM matches WHERE status='finished' AND live_feed=1 AND scheduled_at>=? ORDER BY scheduled_at DESC LIMIT 60",
+                (since,),
+            )
+            for row in rows:
+                users: dict[str, dict[str, Any]] = {}
+                for side in ("team1", "team2"):
+                    for key in (str(row.get(f"{side}_id") or ""), str(row.get(f"{side}_name") or "")):
+                        if not key:
+                            continue
+                        for f in product_store.prefs_for_followers(self.db, "team", key):
+                            users[str(f["user_id"])] = f
+                for uid, follower in users.items():
+                    if follower.get("paused") or not follower.get("notify_final") or not follower.get("notify_followed"):
+                        continue
+                    if not product_store.mark_notified(self.db, uid, "result", str(row["id"])):
+                        continue
+                    try:
+                        user = self.get_user(int(uid)) or await self.fetch_user(int(uid))
+                        await user.send(
+                            f"🏁 **{row.get('team1_name')} {row.get('series1')}–{row.get('series2')} {row.get('team2_name')}** · "
+                            f"{clean_event_name(row.get('event_name'))} · match `{row.get('id')}`\n"
+                            "You follow one of these teams. Manage notifications in `/vct me`."
+                        )
+                        sent += 1
+                        p = product_store.get_prefs(self.db, uid)
+                        if not p.get("notify_digest"):
+                            pass
+                    except Exception:
+                        continue
+        except Exception:
+            logger.exception("Followed-team notifications failed")
+        return sent
+
+    async def _backup_once(self) -> None:
+        """Daily consistent SQLite backup outside the live database file."""
+        try:
+            from .config import ROOT
+            path = await asyncio.to_thread(backup.create_backup, self.db.path, ROOT / "backups", keep=3)
+            logger.info("SQLite backup created: %s", path.name)
+        except Exception:
+            logger.exception("SQLite backup failed")
+
     # ---- alert role self-selection --------------------------------------
     def _regional_alert_roles(self) -> dict[str, int]:
         canonical = {"americas": "Americas", "emea": "EMEA", "pacific": "Pacific", "china": "China"}
@@ -221,6 +295,16 @@ class VCTBot(discord.Client):
         return not bool(flags and getattr(flags, "ephemeral", False))
 
     # ---- panel delivery helpers -----------------------------------------
+    async def open_home(self, interaction: discord.Interaction) -> None:
+        """Member-facing dashboard with Components V2 (ephemeral; channel dashboard is untouched)."""
+        await interaction.response.defer(ephemeral=True)
+        data = await self.platform.dashboard_data()
+        data["now"] = utc_now()
+        data["me"] = product_service.me_data(self.db, str(interaction.user.id), getattr(interaction.user, "display_name", ""))
+        view = build_dashboard_v2(self, data, refresh_seconds=self._dashboard_interval())
+        product_store.log_event(self.db, "home_view", "v2")
+        await interaction.followup.send(view=view, ephemeral=True)
+
     async def _deliver(
         self,
         interaction: discord.Interaction,
@@ -246,10 +330,42 @@ class VCTBot(discord.Client):
     async def open_nav(self, interaction: discord.Interaction, target: str, *, edit: bool = False) -> None:
         target = (target or "home").lower()
         if target == "home":
-            await interaction.response.defer(ephemeral=not edit)
+            if not edit:
+                await self.open_home(interaction)
+                return
             data = await self.platform.dashboard_data()
+            data["me"] = product_service.me_data(self.db, str(interaction.user.id), getattr(interaction.user, "display_name", ""))
             card = panels.render_dashboard(data, refresh_seconds=self._dashboard_interval())
+            product_store.log_event(self.db, "home_view", "")
+            await self._deliver(interaction, card, edit=True)
+            return
+        if target == "meta":
+            await interaction.response.defer(ephemeral=not edit)
+            card = product_panels.render_meta_panel(intelligence.agent_meta(self.db))
+            product_store.log_event(self.db, "meta_view", "all")
             await self._deliver(interaction, card, edit=edit, deferred=True)
+            return
+        if target == "maps":
+            await interaction.response.defer(ephemeral=not edit)
+            card = product_panels.render_maps_panel(intelligence.map_intelligence(self.db))
+            product_store.log_event(self.db, "maps_view", "all")
+            await self._deliver(interaction, card, edit=edit, deferred=True)
+            return
+        if target == "digest":
+            await interaction.response.defer(ephemeral=not edit)
+            card = product_panels.render_digest_panel(intelligence.weekly_digest(self.db))
+            product_store.log_event(self.db, "digest_view", "")
+            await self._deliver(interaction, card, edit=edit, deferred=True)
+            return
+        if target in ("pickem", "me"):
+            view = PickemView(self, str(interaction.user.id)) if target == "pickem" else MeView(
+                self, str(interaction.user.id), getattr(interaction.user, "display_name", "")
+            )
+            product_store.log_event(self.db, f"{target}_view", "")
+            if edit:
+                await interaction.response.edit_message(embed=embed_from_card(view.card), view=view)
+            else:
+                await interaction.response.send_message(embed=embed_from_card(view.card), view=view, ephemeral=True)
             return
         if target in ("live", "upcoming", "results", "schedule"):
             if target == "live":
@@ -356,6 +472,12 @@ class VCTBot(discord.Client):
             view._build()
             await interaction.edit_original_response(embed=embed_from_card(view.card), view=view)
             return
+        if custom_id == "vct:pick:map" and values:
+            await interaction.response.defer()
+            card = product_panels.render_maps_panel(intelligence.map_intelligence(self.db, map_name=values[0]))
+            product_store.log_event(self.db, "maps_view", str(values[0]))
+            await interaction.edit_original_response(embed=embed_from_card(card), view=ComponentView(self, card))
+            return
         if custom_id == "vct:pick:event" and values:
             await interaction.response.defer()
             data = await self.platform.get_event_data(values[0])
@@ -403,10 +525,13 @@ class VCTBot(discord.Client):
         await interaction.response.send_modal(modal)
 
     # ---- command implementation helpers ---------------------------------
-    async def team_command(self, interaction: discord.Interaction, team: str, *, deferred: bool = True) -> None:
+    async def team_command(
+        self, interaction: discord.Interaction, team: str, *, deferred: bool = True,
+        period: str = "all", event: str | None = None,
+    ) -> None:
         if not deferred:
             await interaction.response.defer(ephemeral=True)
-        profile = await self.platform.get_team_data(team)
+        profile = await self.platform.get_team_data(team, period=period, event=event)
         if not profile:
             msg = "No stored VALORANT matches or GRID team found for that name. Try `/vct search query:` or `/vct team LOUD`."
             if deferred:
@@ -414,19 +539,32 @@ class VCTBot(discord.Client):
             else:
                 await interaction.followup.send(msg, ephemeral=True)
             return
+        product_store.record_view(self.db, str(interaction.user.id), "team", str(profile.get("id") or team), str(profile.get("name") or team))
+        product_store.log_event(self.db, "team_view", str(profile.get("name") or team)[:60])
         view = TeamView(self, profile)
         view.user_id = str(interaction.user.id)
         view._build()
         await interaction.followup.send(embed=embed_from_card(view.card), view=view, ephemeral=True)
 
-    async def player_command(self, interaction: discord.Interaction, name: str, *, deferred: bool = True) -> None:
+    async def player_command(
+        self, interaction: discord.Interaction, name: str, *, deferred: bool = True,
+        period: str = "all", recent: str = "10",
+    ) -> None:
         if not deferred:
             await interaction.response.defer(ephemeral=True)
-        profile = await self.platform.get_player_data(name)
+        try:
+            recent_limit = None if str(recent).lower() == "all" else int(recent)
+        except (TypeError, ValueError):
+            recent_limit = 10
+        profile = await self.platform.get_player_data(
+            name, period=period, recent_limit=recent_limit
+        )
         if not profile:
             msg = "No stored statistics or GRID player found for that name. Try `/vct search query:`."
             await interaction.followup.send(msg, ephemeral=True)
             return
+        product_store.record_view(self.db, str(interaction.user.id), "player", str(profile.get("id") or name), str(profile.get("name") or name))
+        product_store.log_event(self.db, "player_view", str(profile.get("name") or name)[:60])
         view = PlayerView(self, profile)
         view.user_id = str(interaction.user.id)
         view._build()
@@ -472,6 +610,8 @@ class VCTBot(discord.Client):
         else:
             logger.warning("GRID_API_KEY is missing. Scheduled discovery and polling are not started.")
         self._dashboard_task.start()
+        self._backup_task.start()
+        self._digest_task.start()
 
     async def on_ready(self) -> None:
         logger.info("VCT Tracker online as %s", self.user)
@@ -489,7 +629,8 @@ class VCTBot(discord.Client):
         try:
             result = await self.service.poll_active()
             reminders = await self.service.send_due_reminders()
-            logger.info("Poll: %s reminders: %s", result, reminders)
+            notified = await self.send_followed_notifications()
+            logger.info("Poll: %s reminders: %s notifications: %s", result, reminders, notified)
         except Exception:
             logger.exception("Poll loop failed")
 
@@ -516,9 +657,21 @@ class VCTBot(discord.Client):
         async def upcoming(interaction: discord.Interaction):
             await self.open_nav(interaction, "upcoming", edit=False)
 
-        @vct.command(name="results", description="Show recently completed VALORANT matches")
-        async def results(interaction: discord.Interaction):
-            await self.open_nav(interaction, "results", edit=False)
+        @vct.command(name="results", description="Show completed VALORANT results (all tiers, filterable archive)")
+        @app_commands.describe(team="Team name filter", event="Event or tournament name filter", region="Region filter",
+                               days="Only results from the last N days", stage="Stage filter, for example Playoffs")
+        async def results(
+            interaction: discord.Interaction,
+            team: str | None = None,
+            event: str | None = None,
+            region: str | None = None,
+            days: app_commands.Range[int, 1, 4000] | None = None,
+            stage: str | None = None,
+        ):
+            await interaction.response.defer(ephemeral=True)
+            rows = self.db.query_results(team=team, event=event, region=region, days=days, stage=stage, limit=25)
+            card = panels.render_match_list(rows, "results")
+            await interaction.followup.send(embed=embed_from_card(card), view=ComponentView(self, card), ephemeral=True)
 
         @vct.command(name="schedule", description="Show upcoming VALORANT fixtures")
         async def schedule(interaction: discord.Interaction):
@@ -529,10 +682,29 @@ class VCTBot(discord.Client):
             await self.open_nav(interaction, "events", edit=False)
 
         # ---- match ----
-        @vct.command(name="match", description="Show a match and its interactive scorecard")
-        @app_commands.describe(match_id="GRID series ID (stored in the match record)")
-        async def match_cmd(interaction: discord.Interaction, match_id: str):
-            await self.show_scorecard(interaction, match_id.strip())
+        @vct.command(name="match", description="Show a match scorecard by GRID ID, team name, event or date")
+        @app_commands.describe(match_id="GRID series ID, or search text such as team name / event / date",
+                               date="Optional date filter (YYYY-MM-DD) when searching by text")
+        async def match_cmd(interaction: discord.Interaction, match_id: str, date: str | None = None):
+            query = match_id.strip()
+            if self.db.get_match_row(query):
+                await self.show_scorecard(interaction, query)
+                return
+            rows = self.db.search_matches(query, 25)
+            if date:
+                rows = [r for r in rows if str(r.get("scheduled_at") or "").startswith(date.strip())]
+            if not rows:
+                await interaction.response.send_message(
+                    "No stored match found for that ID or search text. Try `/vct results` or `/vct search`.", ephemeral=True
+                )
+                return
+            if len(rows) == 1:
+                await self.show_scorecard(interaction, str(rows[0]["id"]))
+                return
+            card = panels.render_match_list(rows[:10], "results")
+            await interaction.response.send_message(
+                embed=embed_from_card(card), view=ComponentView(self, card), ephemeral=True
+            )
 
         @match_cmd.autocomplete("match_id")
         async def match_ac(interaction: discord.Interaction, current: str):
@@ -549,10 +721,21 @@ class VCTBot(discord.Client):
 
         # ---- team ----
         @vct.command(name="team", description="Open a team profile with matches, roster and performance")
-        @app_commands.describe(team="Team name or short name, for example LOUD")
-        async def team(interaction: discord.Interaction, team: str):
+        @app_commands.describe(
+            team="Team name or short name, for example LOUD",
+            period="History filter (default: all stored history)",
+            event="Optional event name filter, for example Masters",
+        )
+        @app_commands.choices(period=[
+            app_commands.Choice(name="All career history", value="all"),
+            app_commands.Choice(name="Current season", value="current_season"),
+            app_commands.Choice(name="Previous season", value="previous_season"),
+            app_commands.Choice(name="Last 30 days", value="30d"),
+            app_commands.Choice(name="Last 90 days", value="90d"),
+        ])
+        async def team(interaction: discord.Interaction, team: str, period: str = "all", event: str | None = None):
             await interaction.response.defer(ephemeral=True)
-            await self.team_command(interaction, team)
+            await self.team_command(interaction, team, period=period, event=event)
 
         @team.autocomplete("team")
         async def team_ac(interaction: discord.Interaction, current: str):
@@ -560,10 +743,27 @@ class VCTBot(discord.Client):
 
         # ---- player ----
         @vct.command(name="player", description="Open a player profile with performance and agent pool")
-        @app_commands.describe(name="Player nickname, for example Jamppi")
-        async def player(interaction: discord.Interaction, name: str):
+        @app_commands.describe(
+            name="Player nickname, for example Jamppi",
+            period="History filter (default: all stored history)",
+            recent="How many recent matches to prepare (5 to 50, or All)",
+        )
+        @app_commands.choices(period=[
+            app_commands.Choice(name="All career history", value="all"),
+            app_commands.Choice(name="Current season", value="current_season"),
+            app_commands.Choice(name="Previous season", value="previous_season"),
+            app_commands.Choice(name="Last 30 days", value="30d"),
+            app_commands.Choice(name="Last 90 days", value="90d"),
+        ], recent=[
+            app_commands.Choice(name="Last 5", value="5"),
+            app_commands.Choice(name="Last 10", value="10"),
+            app_commands.Choice(name="Last 20", value="20"),
+            app_commands.Choice(name="Last 50", value="50"),
+            app_commands.Choice(name="All available", value="all"),
+        ])
+        async def player(interaction: discord.Interaction, name: str, period: str = "all", recent: str = "10"):
             await interaction.response.defer(ephemeral=True)
-            await self.player_command(interaction, name)
+            await self.player_command(interaction, name, period=period, recent=recent)
 
         @player.autocomplete("name")
         async def player_ac(interaction: discord.Interaction, current: str):
@@ -630,6 +830,192 @@ class VCTBot(discord.Client):
             kind = getattr(interaction.namespace, "kind", "team")
             names = self.db.distinct_player_names() if kind == "player" else self.db.distinct_team_names()
             return _names_autocomplete(names, current)
+
+        # ---- Phase 6: analytics, meta, maps, h2h, reports, digest ----
+        @vct.command(name="meta", description="Agent meta: pick rates, win rates and top team compositions")
+        @app_commands.describe(region="Americas, EMEA, Pacific, China or International", map_name="Map name, for example Ascent",
+                               event="Event name filter", days="Only matches from the last N days")
+        async def meta_cmd(
+            interaction: discord.Interaction, region: str | None = None, map_name: str | None = None,
+            event: str | None = None, days: app_commands.Range[int, 1, 3650] | None = None,
+        ):
+            await interaction.response.defer(ephemeral=True)
+            data = intelligence.agent_meta(
+                self.db, region=self._flex_region(region), map_name=map_name, event=event, days=days,
+                min_maps=self.settings.stats_min_maps * 5,
+            )
+            card = product_panels.render_meta_panel(data)
+            product_store.log_event(self.db, "meta_view", f"{region or 'All'}:{map_name or 'All'}"[:60])
+            await interaction.followup.send(embed=embed_from_card(card), view=ComponentView(self, card), ephemeral=True)
+
+        @meta_cmd.autocomplete("region")
+        async def meta_region_ac(interaction: discord.Interaction, current: str):
+            return _names_autocomplete(list(analytics.REGIONS), current)
+
+        @meta_cmd.autocomplete("map_name")
+        async def meta_map_ac(interaction: discord.Interaction, current: str):
+            return _names_autocomplete(self.db.map_names(), current)
+
+        @vct.command(name="maps", description="Map intelligence: play rates, best teams, agents and players by map")
+        @app_commands.describe(map_name="Map name for detail view, for example Ascent", region="Region filter",
+                               event="Event name filter", team="Team name filter", days="Only matches from the last N days")
+        async def maps_cmd(
+            interaction: discord.Interaction, map_name: str | None = None, region: str | None = None,
+            event: str | None = None, team: str | None = None, days: app_commands.Range[int, 1, 3650] | None = None,
+        ):
+            await interaction.response.defer(ephemeral=True)
+            data = intelligence.map_intelligence(
+                self.db, map_name=map_name, region=self._flex_region(region), event=event, team=team, days=days
+            )
+            card = product_panels.render_maps_panel(data)
+            product_store.log_event(self.db, "maps_view", str(map_name or "all")[:60])
+            await interaction.followup.send(embed=embed_from_card(card), view=ComponentView(self, card), ephemeral=True)
+
+        @maps_cmd.autocomplete("map_name")
+        async def maps_map_ac(interaction: discord.Interaction, current: str):
+            return _names_autocomplete(self.db.map_names(), current)
+
+        @maps_cmd.autocomplete("team")
+        async def maps_team_ac(interaction: discord.Interaction, current: str):
+            return _names_autocomplete(self.db.distinct_team_names(), current)
+
+        @vct.command(name="h2h", description="Head-to-head history between two teams")
+        @app_commands.describe(team_a="First team", team_b="Second team")
+        async def h2h_cmd(interaction: discord.Interaction, team_a: str, team_b: str):
+            await interaction.response.defer(ephemeral=True)
+            data = intelligence.head_to_head(self.db, team_a, team_b)
+            if not data:
+                await interaction.followup.send(
+                    "No stored finished meetings found for those teams. Check the names with `/vct search` or `/vct team`.", ephemeral=True
+                )
+                return
+            card = product_panels.render_h2h_panel(data)
+            product_store.log_event(self.db, "h2h_view", f"{data['team_a']['name']} vs {data['team_b']['name']}"[:60])
+            await interaction.followup.send(embed=embed_from_card(card), view=ComponentView(self, card), ephemeral=True)
+
+        @h2h_cmd.autocomplete("team_a")
+        async def h2h_a_ac(interaction: discord.Interaction, current: str):
+            return _names_autocomplete(self.db.distinct_team_names(), current)
+
+        @h2h_cmd.autocomplete("team_b")
+        async def h2h_b_ac(interaction: discord.Interaction, current: str):
+            return _names_autocomplete(self.db.distinct_team_names(), current)
+
+        @vct.command(name="report", description="Build a shareable performance report for a player, team or event")
+        @app_commands.describe(kind="Report type", name="Player nickname, team name or event name")
+        @app_commands.choices(kind=[
+            app_commands.Choice(name="Player", value="player"),
+            app_commands.Choice(name="Team", value="team"),
+            app_commands.Choice(name="Event", value="event"),
+        ])
+        async def report_cmd(interaction: discord.Interaction, kind: str, name: str):
+            await interaction.response.defer(ephemeral=True)
+            data = product_service.build_report(self, kind, name)
+            if not data:
+                await interaction.followup.send("No stored data found for that report. Check the name with `/vct search`.", ephemeral=True)
+                return
+            card = product_panels.render_report_panel(kind, data)
+            product_store.log_event(self.db, "report_view", f"{kind}:{name}"[:60])
+            await interaction.followup.send(embed=embed_from_card(card), view=ComponentView(self, card), ephemeral=True)
+
+        @report_cmd.autocomplete("name")
+        async def report_name_ac(interaction: discord.Interaction, current: str):
+            kind = getattr(interaction.namespace, "kind", "player")
+            names = self.db.distinct_player_names() if kind == "player" else (
+                self.db.distinct_team_names() if kind == "team" else self.db.distinct_event_names()
+            )
+            return _names_autocomplete(names, current)
+
+        @vct.command(name="digest", description="Weekly esports digest: results, fixtures, agents and player form")
+        async def digest_cmd(interaction: discord.Interaction):
+            await interaction.response.defer(ephemeral=True)
+            card = product_panels.render_digest_panel(intelligence.weekly_digest(self.db, days=7))
+            product_store.log_event(self.db, "digest_view", "")
+            await interaction.followup.send(embed=embed_from_card(card), view=ComponentView(self, card), ephemeral=True)
+
+        # ---- Phase 6: personalization, pick'em, MVP ----
+        @vct.command(name="pickem", description="Predict upcoming match winners (free points, no betting)")
+        async def pickem_cmd(interaction: discord.Interaction):
+            await self.open_nav(interaction, "pickem", edit=False)
+
+        @vct.command(name="me", description="Your personal VCT home: favourites, alerts, Pick'em and recent views")
+        async def me_cmd(interaction: discord.Interaction):
+            await self.open_nav(interaction, "me", edit=False)
+
+        @vct.command(name="follow", description="Follow a team, player, event, region or map")
+        @app_commands.describe(kind="team, player, event, region or map", name="Name to follow")
+        async def follow_cmd(interaction: discord.Interaction, kind: str, name: str):
+            k = self._follow_kind(kind)
+            if not k:
+                await interaction.response.send_message("Kind must be team, player, event, region or map.", ephemeral=True)
+                return
+            label, key, err = self._resolve_follow(k, name)
+            if err:
+                await interaction.response.send_message(err, ephemeral=True)
+                return
+            following = product_store.follow(self.db, str(interaction.user.id), k, key, label)
+            product_store.log_event(self.db, "follow", f"{k}:{label}"[:60])
+            if following:
+                msg = f"✅ Following {k} **{label}**. See it in `/vct me` and `/vct favorites`."
+            else:
+                msg = f"➖ Unfollowed {k} **{label}**."
+            await interaction.response.send_message(msg, ephemeral=True)
+
+        @follow_cmd.autocomplete("kind")
+        async def follow_kind_ac(interaction: discord.Interaction, current: str):
+            return _names_autocomplete(["team", "player", "event", "region", "map"], current)
+
+        @vct.command(name="unfollow", description="Unfollow a team, player, event, region or map (or all of one kind)")
+        @app_commands.describe(kind="team, player, event, region or map", name="Name to remove; leave empty to remove all of that kind")
+        async def unfollow_cmd(interaction: discord.Interaction, kind: str, name: str | None = None):
+            k = self._follow_kind(kind)
+            if not k:
+                await interaction.response.send_message("Kind must be team, player, event, region or map.", ephemeral=True)
+                return
+            key = None
+            if name:
+                _label, key, _err = self._resolve_follow(k, name)
+                key = key or name.strip().lower()
+            removed = product_store.unfollow(self.db, str(interaction.user.id), k, key) if name else product_store.unfollow(self.db, str(interaction.user.id), k)
+            product_store.log_event(self.db, "unfollow", k)
+            await interaction.response.send_message(
+                f"Removed {removed} {k} follow(s)." if removed else "Nothing matched your follows.", ephemeral=True
+            )
+
+        @unfollow_cmd.autocomplete("kind")
+        async def unfollow_kind_ac(interaction: discord.Interaction, current: str):
+            return _names_autocomplete(["team", "player", "event", "region", "map"], current)
+
+        @vct.command(name="mvp", description="Vote for the community MVP of a finished stored match")
+        @app_commands.describe(match_id="GRID series ID of a finished match")
+        async def mvp_cmd(interaction: discord.Interaction, match_id: str):
+            row = self.db.get_match_row(match_id.strip())
+            if not row:
+                await interaction.response.send_message("Match not found. Use `/vct results` to find a match ID.", ephemeral=True)
+                return
+            candidates = product_service.mvp_candidates(self.db, str(row["id"]))
+            if not candidates:
+                await interaction.response.send_message(
+                    "No stored player statistics for this match yet, so MVP voting is not open. It opens when the match state is stored.",
+                    ephemeral=True,
+                )
+                return
+            view = MvpView(self, str(interaction.user.id), str(row["id"]))
+            product_store.log_event(self.db, "mvp_open", str(row["id"]))
+            await interaction.response.send_message(embed=embed_from_card(view.card), view=view, ephemeral=True)
+
+        @mvp_cmd.autocomplete("match_id")
+        async def mvp_ac(interaction: discord.Interaction, current: str):
+            q = (current or "").lower()
+            choices = []
+            for row in self.db.query_results(limit=25):
+                label = f"{row['id']} · {row.get('team1_name')} {row.get('series1')}-{row.get('series2')} {row.get('team2_name')}"
+                if q and q not in label.lower():
+                    continue
+                choices.append(app_commands.Choice(name=label[:100], value=str(row["id"])))
+                if len(choices) >= 25:
+                    break
+            return choices
 
         # ---- favorites / alerts / search ----
         @vct.command(name="favorites", description="Show your followed teams and players")
@@ -836,6 +1222,120 @@ class VCTBot(discord.Client):
             if not await require_admin(interaction):
                 return
             await post_alerts_panel(interaction)
+
+        @admin.command(name="analytics", description="Private usage analytics: commands, views, Pick'em and cache")
+        @app_commands.describe(days="Lookback window in days (1-365)")
+        async def analytics_cmd(interaction: discord.Interaction, days: app_commands.Range[int, 1, 365] = 30):
+            if not await require_admin(interaction):
+                return
+            await interaction.response.defer(ephemeral=True)
+            data = product_service.analytics_summary(self.db, days=days)
+            data["cache_hits"] = self.db.get_setting("counter_cache_hits") or 0
+            data["cache_misses"] = self.db.get_setting("counter_cache_misses") or 0
+            card = product_panels.render_analytics_panel(data)
+            await interaction.followup.send(embed=embed_from_card(card), view=ComponentView(self, card), ephemeral=True)
+
+        @admin.command(name="entitlement", description="Simulate a feature tier for one member (no payments active)")
+        @app_commands.describe(user="Member", tier="free, pro, server_pro, organization or reset")
+        async def entitlement_cmd(interaction: discord.Interaction, user: discord.Member, tier: str):
+            if not await require_admin(interaction):
+                return
+            try:
+                self.entitlements.set_override(str(user.id), tier.strip().lower() or None)
+            except ValueError as exc:
+                await interaction.response.send_message(str(exc), ephemeral=True)
+                return
+            current = self.entitlements.tier_for(str(user.id))
+            await interaction.response.send_message(f"Entitlement tier for {user.mention} is now **{current}** (simulation only; all features are currently free).", ephemeral=True)
+
+        @admin.command(name="digest_setup", description="Set the weekly digest channel and turn automatic digest posts on or off")
+        @app_commands.describe(channel="Channel for weekly digests", enabled="Turn automatic weekly digest posts on or off")
+        async def digest_setup_cmd(interaction: discord.Interaction, channel: discord.TextChannel | None = None, enabled: bool | None = None):
+            if not await require_admin(interaction):
+                return
+            if channel is not None:
+                self.db.set_setting("digest_channel_id", channel.id)
+            if enabled is not None:
+                self.db.set_setting("weekly_digest_enabled", "1" if enabled else "0")
+            target = self.db.get_setting("digest_channel_id")
+            state = "ON" if str(self.db.get_setting("weekly_digest_enabled") or "0") in ("1", "true", "True") else "OFF"
+            await interaction.response.send_message(
+                f"Weekly digest: **{state}** · channel: {f'<#{target}>' if target else 'default VCT channel'} · last posted: {self.db.get_setting('last_weekly_digest') or 'never'}.",
+                ephemeral=True,
+            )
+
+        # ---- historical backfill administration ---------------------------
+        backfill = app_commands.Group(name="backfill", description="Historical data backfill controls")
+        admin.add_command(backfill)
+
+        @backfill.command(name="status", description="Show historical backfill progress, queue and database usage")
+        async def backfill_status(interaction: discord.Interaction):
+            if not await require_admin(interaction):
+                return
+            st = self.service.backfill.status()
+            db_kb = round(int(st.get("db_bytes") or 0) / 1024, 1)
+            lines = [
+                f"**State:** {'paused' if st.get('paused') else 'running'} · discovery partitions {st['partitions_done']}/{st['partitions_total']}",
+                f"**Current partition:** {st.get('current_partition') or 'none'} · oldest loaded period: {(self.db.get_setting('history_cursor') or 'unknown')[:10]}",
+                f"**Discovered series:** {st['total']} · validated/stored: {st['done']} · queued: {st['queued']} · failed: {st['failed']} · unsupported: {st['unsupported']}",
+                f"**Series State coverage:** {st['coverage_percent']}% · complete: {'yes' if st['complete'] else 'no'}",
+                f"**Period:** {st.get('period_start') or '—'} → {st.get('period_end') or '—'} · matches {st['matches']} · maps {st['maps']} · player appearances {st['player_appearances']}",
+                f"**Estimated cycles remaining:** {st['estimated_cycles_remaining']} (each discovery cycle is ~15 min)",
+                f"**Rate limits:** Central {st['rate_limits']['central_per_minute']}/min · Series State {st['rate_limits']['series_state_per_minute']}/min · 6/min per series",
+                f"**SQLite size:** {db_kb} KB · last sync: {str(st.get('last_sync') or 'never')[:16]}",
+            ]
+            embed = discord.Embed(title="🗂 HISTORICAL BACKFILL STATUS", description="\n".join(lines), color=0x6366F1)
+            await interaction.response.send_message(embed=embed, ephemeral=True)
+
+        @backfill.command(name="start", description="Start or resume the historical backfill")
+        async def backfill_start(interaction: discord.Interaction):
+            if not await require_admin(interaction):
+                return
+            self.service.backfill.start()
+            await interaction.response.send_message("Historical backfill is active. It runs inside the discovery loop with a small budget per cycle.", ephemeral=True)
+
+        @backfill.command(name="pause", description="Pause the historical backfill safely at the last checkpoint")
+        async def backfill_pause(interaction: discord.Interaction):
+            if not await require_admin(interaction):
+                return
+            self.service.backfill.pause()
+            await interaction.response.send_message("Historical backfill paused. Progress and cursors are saved; `/vct admin backfill resume` continues from the same point.", ephemeral=True)
+
+        @backfill.command(name="resume", description="Resume the historical backfill from the last checkpoint")
+        async def backfill_resume(interaction: discord.Interaction):
+            if not await require_admin(interaction):
+                return
+            self.service.backfill.resume()
+            await interaction.response.send_message("Historical backfill resumed.", ephemeral=True)
+
+        @backfill.command(name="retry", description="Retry failed historical series (all, or one GRID series ID)")
+        @app_commands.describe(series_id="Optional GRID series ID; leave empty to retry every failed series")
+        async def backfill_retry(interaction: discord.Interaction, series_id: str | None = None):
+            if not await require_admin(interaction):
+                return
+            count = self.service.backfill.retry_failed(series_id.strip() if series_id else None)
+            await interaction.response.send_message(f"Queued {count} historical series for retry.", ephemeral=True)
+
+        @backfill.command(name="coverage", description="Show historical data completeness by year")
+        async def backfill_coverage(interaction: discord.Interaction):
+            if not await require_admin(interaction):
+                return
+            summary = self.service.backfill.coverage_summary()
+            rows = self.service.backfill.coverage_by_year()
+            lines = [
+                f"**Overall Series State coverage:** {summary['coverage_percent']}% · complete: {'yes' if summary['complete'] else 'no'}",
+                f"**Discovered:** {summary['total']} · stored/validated: {summary['done']} · queued: {summary['queued']} · failed: {summary['failed']} · unsupported: {summary['unsupported']}",
+                "",
+                "**Year | Discovered | Fetched | Maps | Coverage**",
+            ]
+            for r in rows:
+                lines.append(f"{r['year']} | {r['discovered']} | {r['fetched']} | {r['maps']} | {r['coverage']}%")
+            if not rows:
+                lines.append("No historical series stored yet.")
+            lines.append("\nCoverage = validated series / discovered series. Unsupported = GRID Open Access has no usable Series State.")
+            text = "\n".join(lines)
+            embed = discord.Embed(title="📊 HISTORICAL DATA COVERAGE", description=text[:4000], color=0x6366F1)
+            await interaction.response.send_message(embed=embed, ephemeral=True)
 
         @admin.command(name="sync", description="Run official VCT schedule discovery now")
         async def sync_cmd(interaction: discord.Interaction):

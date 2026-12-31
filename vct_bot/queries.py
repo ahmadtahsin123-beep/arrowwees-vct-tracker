@@ -133,6 +133,102 @@ query VctSeriesState($id: ID!) {
 }
 """
 
+# Older GRID series (data versions below 3.29 / 3.48) do not return newer
+# fields. These two fallback queries only ask for fields that exist in those
+# versions. The bot tries the full query first for 2025+ series and falls
+# back when GRID reports "only available from version".
+SERIES_STATE_MID_QUERY = """
+query VctSeriesStateMid($id: ID!) {
+  seriesState(id: $id) {
+    id
+    version
+    format
+    started
+    finished
+    teams {
+      id
+      name
+      won
+      score
+    }
+    games {
+      id
+      sequenceNumber
+      started
+      finished
+      map {
+        name
+      }
+      teams {
+        id
+        name
+        side
+        won
+        score
+        money
+        loadoutValue
+        netWorth
+        players {
+          id
+          name
+          character {
+            name
+          }
+          kills
+          deaths
+          killAssistsGiven
+          firstKill
+          ... on GamePlayerStateValorant {
+            headshots
+            damageDealt
+            damageTaken
+            netWorth
+          }
+        }
+      }
+    }
+  }
+}
+"""
+
+SERIES_STATE_LEGACY_QUERY = """
+query VctSeriesStateLegacy($id: ID!) {
+  seriesState(id: $id) {
+    id
+    version
+    teams {
+      id
+      name
+      won
+      score
+    }
+    games {
+      id
+      sequenceNumber
+      map {
+        name
+      }
+      teams {
+        id
+        name
+        won
+        score
+        players {
+          id
+          name
+          character {
+            name
+          }
+          kills
+          deaths
+          killAssistsGiven
+        }
+      }
+    }
+  }
+}
+"""
+
 TEAM_SEARCH_QUERY = """
 query VctTeamSearch($titleId: ID!, $name: String!, $first: Int!) {
   teams(first: $first, filter: { titleId: $titleId, name: { contains: $name } }) {

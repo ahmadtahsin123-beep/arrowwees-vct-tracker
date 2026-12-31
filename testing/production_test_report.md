@@ -127,3 +127,19 @@ Discovery: {'ok': True, 'approved': 230, 'new': 0, 'updated': 230, 'cancelled': 
 | Lifetime history backfill | PARTIAL — deployed `3db22c8`; running in background, needs about 10-15 hours to reach 2022-04-01 |
 | Team Roster / Performance / Player Stats / Live / Players modal | COMPLETED AND TESTED — clicked in production on `23503d3`/`3db22c8` |
 | Team Compare and player panel sub-buttons | PARTIAL — rendered in unit tests, not clicked in production |
+
+## Phase 5 local full-history run + Phase 6 local validation (2026-12-31)
+
+FadeHost panel was not accessible (login window closed), so nothing was
+deployed or run live in production this session.
+
+- Backfill engine run locally against real GRID Open Access with a throwaway
+  DB: 56/56 partitions, 7,225 series discovered (2022-05-09 .. 2026-12-20),
+  6,879 VALIDATED, 323 FAILED (seriesState missing), 20 UNSUPPORTED, 3 stored
+  pending validation; coverage 95.2%; DB 53.94 MB; gzip backup 15.28 MB;
+  restore test PASSED. Reports: `historical_data/`, `database/`.
+- Tests: `python -m pytest -q tests` -> 36 passed, 18 subtests passed.
+  `py_compile` OK. discord.py 2.7.1 Components V2 dashboard serializes.
+- Pending after owner redeploys: `/vct status`, `/vct admin backfill status`,
+  `/vct home`, new Phase 6 commands, profiles (aspas/FUT) coverage block,
+  mobile Components V2 check.

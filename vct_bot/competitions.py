@@ -100,6 +100,17 @@ class CompetitionFilter:
         reason = "All VALORANT competitions" if self.include_all_valorant else "Approved VCT competition"
         return Classification(True, region, self._taxonomy(name), reason)
 
+    MAJOR_TAXONOMIES = frozenset({"Kickoff", "Stage 1", "Stage 2", "Cup 1", "Cup 2", "Masters", "Champions", "VCT"})
+
+    def is_major(self, taxonomy: str, tournament_name: str = "") -> bool:
+        """True for events shown in the public live feed and reminders.
+
+        Lower-tier events (Challengers, Game Changers, qualifiers, Premier,
+        Collegiate, Other) are still stored and searchable in history, but do
+        not post cards or reminders to the live channel.
+        """
+        return str(taxonomy or "") in self.MAJOR_TAXONOMIES
+
     def _region(self, name: str, hint: str | None, tournament_name: str) -> str:
         if hint:
             for region, words in self.region_words.items():

@@ -122,6 +122,7 @@ class GameState:
 @dataclass
 class SeriesState:
     match_id: str
+    data_version: str | None = None
     format: str = ""
     started: bool = False
     finished: bool = False
@@ -257,6 +258,13 @@ def match_from_central_node(node: dict[str, Any]) -> MatchRecord:
 
 
 def state_from_grid(payload: dict[str, Any], match_id: str) -> SeriesState:
+    """Parse a GRID Series State response.
+
+    Older series return an older data version. They may omit flags such as
+    started/finished/forfeited/valid/updatedAt/duration and player fields such
+    as headshots, damage and firstKill. Missing fields are treated as unknown
+    (0 / None) and finished/started are inferred from scores and winners.
+    """
     data = payload.get("data", payload)
     raw = data.get("seriesState") if isinstance(data, dict) else None
     if not raw:
@@ -285,6 +293,14 @@ def state_from_grid(payload: dict[str, Any], match_id: str) -> SeriesState:
             if t.get("won"):
                 winner = str(t.get("id") or "")
                 break
+        if not winner and score1 != score2 and (score1 or score2):
+            winner = str((t1 if score1 > score2 else t2).get("id") or "")
+        game_started = raw_game.get("started")
+        if game_started is None:
+            game_started = bool(score1 or score2 or raw_game.get("id"))
+        game_finished = raw_game.get("finished")
+        if game_finished is None:
+            game_finished = bool(winner and (score1 or score2))
         players: list[PlayerStat] = []
         for raw_team in (t1, t2):
             team_id = str(raw_team.get("id") or "")
@@ -317,8 +333,8 @@ def state_from_grid(payload: dict[str, Any], match_id: str) -> SeriesState:
                 team1_score=score1,
                 team2_score=score2,
                 winner_team_id=winner,
-                started=bool(raw_game.get("started")),
-                finished=bool(raw_game.get("finished")),
+                started=bool(game_started),
+                finished=bool(game_finished),
                 players=players,
                 game_id=str(raw_game.get("id") or ""),
                 duration_seconds=parse_duration_seconds(raw_game.get("duration")),
@@ -330,11 +346,21 @@ def state_from_grid(payload: dict[str, Any], match_id: str) -> SeriesState:
                 team2_networth=int(t2.get("netWorth") or 0),
             )
         )
+    any_won = any(t.won for t in teams)
+    raw_started = raw.get("started")
+    raw_finished = raw.get("finished")
+    started = bool(raw_started) if raw_started is not None else bool(games)
+    finished = bool(raw_finished) if raw_finished is not None else bool(
+        any_won
+        or (teams and len(teams) == 2 and teams[0].score != teams[1].score)
+        or (games and all(g.finished for g in games))
+    )
     return SeriesState(
         match_id=match_id,
+        data_version=str(raw.get("version") or "") or None,
         format=str(raw.get("format") or ""),
-        started=bool(raw.get("started")),
-        finished=bool(raw.get("finished")),
+        started=started,
+        finished=finished,
         forfeited=bool(raw.get("forfeited")),
         valid=bool(raw.get("valid", True)),
         updated_at=parse_dt(raw.get("updatedAt")),

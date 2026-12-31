@@ -14,6 +14,8 @@ from .queries import (
     DISCOVER_SERIES_QUERY,
     PLAYER_BY_ID_QUERY,
     PLAYER_SEARCH_QUERY,
+    SERIES_STATE_LEGACY_QUERY,
+    SERIES_STATE_MID_QUERY,
     SERIES_STATE_QUERY,
     TEAM_BY_ID_QUERY,
     TEAM_ROSTER_QUERY,
@@ -155,6 +157,13 @@ class GridClient:
                         errors = payload["errors"]
                         message = "; ".join(str(e.get("message", "GraphQL error")) for e in errors[:3])
                         self.status.last_error = f"GRID GraphQL error: {message}"
+                        if "rate limit" in message.lower() and attempt < attempts - 1:
+                            # GRID sometimes returns its rate limit as a GraphQL
+                            # error (HTTP 200). Back off like a 429 and retry.
+                            delay = min(15.0 * (attempt + 1), 45.0)
+                            logger.warning("GRID GraphQL rate limit; sleeping %.1fs", delay)
+                            await asyncio.sleep(delay)
+                            continue
                         raise GridError(self.status.last_error)
             except GridAuthError:
                 raise
@@ -190,6 +199,44 @@ class GridClient:
                 return title_id
         raise GridError("VALORANT title was not found in GRID titles response")
 
+    async def discover_series_page(
+        self,
+        *,
+        start: datetime,
+        end: datetime,
+        title_id: str,
+        after: str | None = None,
+    ) -> tuple[list[MatchRecord], dict[str, Any], list[str]]:
+        """Fetch one page of series for a date range. Used by the history engine
+        so it can save the cursor and resume after a restart."""
+        payload = await self._post(
+            CENTRAL_URL,
+            DISCOVER_SERIES_QUERY,
+            {
+                "startGte": iso(start),
+                "startLte": iso(end),
+                "titleId": title_id,
+                "after": after,
+            },
+            bucket="central",
+            min_interval=3.1,
+        )
+        data = (payload.get("data") or {}).get("allSeries") or {}
+        page_matches: list[MatchRecord] = []
+        warnings: list[str] = []
+        for edge in data.get("edges") or []:
+            node = edge.get("node") or {}
+            try:
+                page_matches.append(match_from_central_node(node))
+            except Exception as exc:
+                warnings.append(f"series {node.get('id')}: {exc}")
+        page_info = data.get("pageInfo") or {}
+        return page_matches, {
+            "has_next": bool(page_info.get("hasNextPage")),
+            "end_cursor": page_info.get("endCursor"),
+            "total_count": data.get("totalCount"),
+        }, warnings
+
     async def discover_series(
         self,
         *,
@@ -197,7 +244,7 @@ class GridClient:
         end: datetime | None = None,
         title_id: str | None = None,
         days: int = 60,
-        max_pages: int = 30,
+        max_pages: int = 60,
     ) -> tuple[list[MatchRecord], list[str]]:
         """Return VALORANT series candidates and non-fatal page warnings.
 
@@ -212,29 +259,14 @@ class GridClient:
         warnings: list[str] = []
         after: str | None = None
         for _ in range(max_pages):
-            payload = await self._post(
-                CENTRAL_URL,
-                DISCOVER_SERIES_QUERY,
-                {
-                    "startGte": iso(start),
-                    "startLte": iso(end),
-                    "titleId": title_id,
-                    "after": after,
-                },
-                bucket="central",
-                min_interval=3.1,
+            page, info, page_warnings = await self.discover_series_page(
+                start=start, end=end, title_id=title_id, after=after
             )
-            data = (payload.get("data") or {}).get("allSeries") or {}
-            for edge in data.get("edges") or []:
-                node = edge.get("node") or {}
-                try:
-                    matches.append(match_from_central_node(node))
-                except Exception as exc:
-                    warnings.append(f"series {node.get('id')}: {exc}")
-            page_info = data.get("pageInfo") or {}
-            if not page_info.get("hasNextPage"):
+            matches.extend(page)
+            warnings.extend(page_warnings)
+            if not info.get("has_next"):
                 break
-            after = page_info.get("endCursor")
+            after = info.get("end_cursor")
             if not after:
                 break
         else:
@@ -417,13 +449,44 @@ class GridClient:
         edges = (((payload.get("data") or {}).get("allSeries") or {}).get("edges") or [])
         return [self._series_node(edge.get("node") or {}) for edge in edges]
 
-    async def get_series_state(self, series_id: str) -> SeriesState:
-        payload = await self._post(
-            SERIES_URL,
-            SERIES_STATE_QUERY,
-            {"id": str(series_id)},
-            bucket=f"series:{series_id}",
-            min_interval=10.1,
-        )
-        await self.limiter.wait("series-all", 0.35)
-        return state_from_grid(payload, str(series_id))
+    async def get_series_state(
+        self,
+        series_id: str,
+        *,
+        scheduled_at: datetime | None = None,
+    ) -> SeriesState:
+        """Fetch Series State with fallbacks for older GRID data versions.
+
+        GRID keeps old series on the data version of their time. Fields added
+        later (for example forfeited/duration in 3.48 or headshots in 3.29)
+        return "Requested field is only available from version X". We pick a
+        query by the series date first (one request in normal cases) and fall
+        back to smaller queries when GRID still reports a version error.
+        """
+        year = scheduled_at.year if scheduled_at else utc_now().year
+        if year <= 2024:
+            variants = [("legacy", SERIES_STATE_LEGACY_QUERY), ("mid", SERIES_STATE_MID_QUERY), ("full", SERIES_STATE_QUERY)]
+        elif year == 2025:
+            variants = [("mid", SERIES_STATE_MID_QUERY), ("legacy", SERIES_STATE_LEGACY_QUERY), ("full", SERIES_STATE_QUERY)]
+        else:
+            variants = [("full", SERIES_STATE_QUERY), ("mid", SERIES_STATE_MID_QUERY), ("legacy", SERIES_STATE_LEGACY_QUERY)]
+        last_error: Exception | None = None
+        for _name, query in variants:
+            try:
+                payload = await self._post(
+                    SERIES_URL,
+                    query,
+                    {"id": str(series_id)},
+                    bucket=f"series:{series_id}",
+                    min_interval=10.1,
+                )
+                await self.limiter.wait("series-all", 0.4)
+                return state_from_grid(payload, str(series_id))
+            except GridAuthError:
+                raise
+            except GridError as exc:
+                last_error = exc
+                if "only available from version" in str(exc).lower():
+                    continue
+                raise
+        raise last_error or GridError("GRID Series State unavailable")

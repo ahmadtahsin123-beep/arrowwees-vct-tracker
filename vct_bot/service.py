@@ -10,6 +10,7 @@ from .competitions import CompetitionFilter, clean_event_name
 from .config import Settings, load_json
 from .database import Database
 from .grid_client import GridError
+from .ingestion import HistoryBackfill
 from .models import MatchRecord, SeriesState, iso, parse_dt, utc_now
 from .render import RenderedCard, render_match_card, render_reminder
 
@@ -63,6 +64,7 @@ class VCTService:
         self.settings = settings
         self.notifier = notifier
         self.streams = streams or load_json("streams.json")
+        self.backfill = HistoryBackfill(db, grid, settings, competition_filter)
 
     # ---- helpers ----------------------------------------------------------
     def _allow_block(self) -> tuple[list[str], list[str]]:
@@ -130,15 +132,20 @@ class VCTService:
                 candidate.event_name = clean_event_name(candidate.tournament_name, candidate.event_name)
                 approved.append(candidate)
 
+            def _major(match: MatchRecord) -> int:
+                return 1 if self.filter.is_major(match.taxonomy, match.tournament_name) else 0
+
             report = SyncReport(ok=True, approved=len(approved), warnings=list(warnings))
             approved_ids = {m.id for m in approved}
             newly_past_ids: list[str] = []
             for match in approved:
                 existing = self.db.get_match_row(match.id)
+                major = _major(match)
                 if existing is None:
-                    self.db.insert_match(match, region=match.region, taxonomy=match.taxonomy)
+                    self.db.insert_match(match, region=match.region, taxonomy=match.taxonomy, live_feed=major)
                     if match.scheduled_at > now:
-                        self.db.ensure_reminder(match.id, match.scheduled_at, self.settings.reminder_minutes)
+                        if major:
+                            self.db.ensure_reminder(match.id, match.scheduled_at, self.settings.reminder_minutes)
                     else:
                         newly_past_ids.append(match.id)
                     self.db.log_delivery(match.id, "discovered", "ok", match.event_name)
@@ -151,6 +158,7 @@ class VCTService:
                 if old_status not in ("finished", "cancelled") and schedule_changed:
                     new_status = "upcoming" if match.scheduled_at > now else old_status
                 fields: dict[str, Any] = {
+                    "live_feed": major,
                     "event_id": match.event_id,
                     "tournament_name": match.tournament_name,
                     "event_name": match.event_name,
@@ -175,7 +183,7 @@ class VCTService:
                     if fallback:
                         fields["stream_url"] = fallback
                 self.db.update_match(match.id, **fields)
-                if new_status in ("upcoming", "postponed"):
+                if new_status in ("upcoming", "postponed") and major:
                     self.db.ensure_reminder(match.id, match.scheduled_at, self.settings.reminder_minutes)
                 if schedule_changed:
                     self.db.log_delivery(match.id, "rescheduled", "ok", f"{iso(old_scheduled)} -> {iso(match.scheduled_at)}")
@@ -191,6 +199,8 @@ class VCTService:
                 for row in rows:
                     if row["id"] in approved_ids:
                         continue
+                    if not row.get("live_feed", 1):
+                        continue
                     scheduled = parse_dt(row.get("scheduled_at"))
                     if not scheduled or scheduled < window_start or scheduled > window_end:
                         continue
@@ -203,20 +213,19 @@ class VCTService:
                     else:
                         self.db.update_match(row["id"], missing_syncs=missing)
 
-            # One window of the lifetime history backfill (oldest months are
-            # loaded slowly, one window per cycle).
+            # Historical backfill: discovery pages + a small state-fetch
+            # budget per cycle. Low priority: it never posts to Discord and
+            # only runs inside the discovery loop.
             try:
-                history_note, history_ids = await self._sync_history(now, title_id)
-                report.history = history_note
-                newly_past_ids.extend(history_ids)
+                cycle = await self.backfill.run_cycle(now, title_id=title_id)
+                report.history = cycle.get("note") or cycle.get("error")
             except Exception as exc:
                 logger.warning("History backfill step failed: %s: %s", type(exc).__name__, exc)
                 report.history = f"error: {type(exc).__name__}"
 
-            # Silent backfill: resolve past-due approved matches (newly found or
-            # previously inserted without a successful Series State fetch) so
-            # results/history are correct without flooding the channel.
-            backfill_limit = 240
+            # Silent backfill: resolve past-due approved matches in the current
+            # discovery window without flooding the channel.
+            backfill_limit = 80
             backfill_ids: list[str] = []
             _seen: set[str] = set()
             for _mid in newly_past_ids:
@@ -247,56 +256,15 @@ class VCTService:
             self.db.log_delivery(None, "sync_schedule", "error", message[:300])
             return SyncReport(ok=False, error=message, warnings=[])
 
-    async def _sync_history(self, now: datetime, title_id: str) -> tuple[str | None, list[str]]:
-        """Load one past time window of VALORANT series for lifetime stats.
-
-        The cursor is saved in DB settings (`history_cursor`). Each discovery
-        cycle scans one 30-day window backwards until `history_start`.
-        """
-        start_raw = (self.settings.history_start or "").strip()
-        if not start_raw:
-            return None, []
-        try:
-            start_dt = datetime.fromisoformat(start_raw)
-        except ValueError:
-            logger.warning("VCT_HISTORY_START is not a valid date: %s", start_raw)
-            return None, []
-        if start_dt.tzinfo is None:
-            start_dt = start_dt.replace(tzinfo=timezone.utc)
-        cursor_raw = self.db.get_setting("history_cursor")
-        cursor = parse_dt(cursor_raw) if cursor_raw else None
-        if cursor is None:
-            cursor = now - timedelta(days=self.settings.discovery_back_days)
-        if cursor <= start_dt:
-            return f"done back to {start_dt.date().isoformat()}", []
-        win_start = max(cursor - timedelta(days=30), start_dt)
-        win_end = cursor
-        central, _warnings = await self.grid.discover_series(
-            start=win_start, end=win_end, title_id=title_id, days=30
-        )
-        new_ids: list[str] = []
-        for candidate in central:
-            cls = self._classify(candidate)
-            if not cls.approved:
-                continue
-            if self.db.get_match_row(candidate.id) is not None:
-                continue
-            candidate.region = cls.region
-            candidate.taxonomy = cls.taxonomy
-            candidate.event_name = clean_event_name(candidate.tournament_name, candidate.event_name)
-            self.db.insert_match(candidate, region=candidate.region, taxonomy=candidate.taxonomy)
-            self.db.log_delivery(candidate.id, "discovered", "ok", f"history: {candidate.event_name}")
-            if candidate.scheduled_at <= now:
-                new_ids.append(candidate.id)
-        self.db.set_setting("history_cursor", iso(win_start))
-        return (
-            f"{win_start.date().isoformat()}..{win_end.date().isoformat()} new={len(new_ids)}",
-            new_ids,
-        )
-
     def _fallback_stream(self, match: MatchRecord, status: str) -> tuple[str | None, str]:
         from .render import official_stream
         return official_stream(match, self.streams, phase="live" if status == "live" else ("finished" if status == "finished" else "upcoming"))
+
+    async def _get_state(self, match_id: str, scheduled_at: datetime | None = None) -> SeriesState:
+        try:
+            return await self.grid.get_series_state(match_id, scheduled_at=scheduled_at)
+        except TypeError:
+            return await self.grid.get_series_state(match_id)
 
     # ---- live state -------------------------------------------------------
     async def poll_match(self, match_id: str, now: datetime | None = None, *, publish: bool = True) -> dict[str, Any]:
@@ -311,7 +279,7 @@ class VCTService:
             return {"ok": False, "error": "match not found"}
         self.db.update_match(match_id, last_fetch_at=now)
         try:
-            state: SeriesState = await self.grid.get_series_state(match_id)
+            state: SeriesState = await self._get_state(match_id, existing.scheduled_at)
         except Exception as exc:
             message = f"{type(exc).__name__}: {exc}"
             logger.warning("Series State failed for %s: %s", match_id, message)
@@ -350,6 +318,7 @@ class VCTService:
             stale = True
 
         self.db.save_series_state(state)
+        self.db.index_match_entities(match_id)
         updates: dict[str, Any] = {
             "status": new_status,
             "last_success_at": now,
@@ -381,7 +350,7 @@ class VCTService:
 
     async def poll_active(self, now: datetime | None = None) -> dict[str, int]:
         now = now or utc_now()
-        rows = self.db.list_match_rows(statuses=("upcoming", "live"), limit=200)
+        rows = self.db.list_active_feed_rows(limit=200)
         polled = 0
         errors = 0
         for row in rows:
@@ -490,4 +459,5 @@ class VCTService:
             "active": counts,
             "stale_live": stale_live,
             "last_discovery": last_discovery,
+            "backfill": self.backfill.coverage_summary(),
         }

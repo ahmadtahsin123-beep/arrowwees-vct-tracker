@@ -51,3 +51,14 @@ Saving env vars restarts the bot automatically.
   Discord commands + console logs.
 - Web address disabled (not needed; bot has no HTTP surface).
 - No custom domain, no database add-on (SQLite file is sufficient).
+
+
+## Phase 5 (2026-12-31)
+
+- Historical backfill runs inside the normal bot task on the free plan:
+  ≤4 Central pages and ≤300 Series State series / 140 s per 15-minute cycle.
+  No trial-only resources, no Terminal, no paid database.
+- Daily SQLite backups are written to `backups/` (gzip, newest 3).
+- `/vct admin backfill status` reports progress, queue and DB size in
+  Discord without the Terminal tab.
+- Permanent free-plan budget: `database/free_tier_resource_budget.md`.

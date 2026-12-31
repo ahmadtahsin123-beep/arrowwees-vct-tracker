@@ -146,6 +146,26 @@ def render_dashboard(data: dict[str, Any], *, refresh_seconds: int = 300) -> Ren
     else:
         parts.append("No upcoming VALORANT events found.")
 
+    me = data.get("me")
+    if me:
+        parts.append("\n⭐ **MY FOLLOWING**")
+        favs = me.get("favorites") or []
+        if favs:
+            names = [f"{f.get('kind')}: **{f.get('label') or f.get('key')}**" for f in favs[:6]]
+            parts.append("• " + " · ".join(names))
+            my_up = me.get("upcoming_favorites") or []
+            if my_up:
+                r = my_up[0]
+                parts.append(f"• Next: **{r.get('team1_name')} vs {r.get('team2_name')}** · {discord_time(r.get('scheduled_at'), 'R')}")
+            my_res = me.get("recent_favorites") or []
+            if my_res:
+                r = my_res[0]
+                parts.append(f"• Last result: **{r.get('team1_name')} {r.get('series1')}–{r.get('series2')} {r.get('team2_name')}**")
+            pick = me.get("pickem") or {}
+            if pick.get("predictions"):
+                parts.append(f"• Pick'em: {pick.get('points', 0)} pts · rank #{pick.get('rank', '—')}")
+        else:
+            parts.append("No favourites yet. Follow teams, players, events, maps or regions with `/vct follow`.")
     parts.append("\n⚪ **RECENT RESULTS**")
     if results:
         for row in results[:6]:
@@ -180,6 +200,10 @@ def render_dashboard(data: dict[str, Any], *, refresh_seconds: int = 300) -> Ren
         ButtonSpec("🏆 Events", custom_id="vct:nav:events", style="secondary"),
         ButtonSpec("📈 Rankings", custom_id="vct:nav:rankings", style="secondary"),
         ButtonSpec("📊 Statistics", custom_id="vct:nav:stats", style="secondary"),
+        ButtonSpec("🧪 Meta", custom_id="vct:nav:meta", style="secondary"),
+        ButtonSpec("🗺 Maps", custom_id="vct:nav:maps", style="secondary"),
+        ButtonSpec("🎯 Pick'em", custom_id="vct:nav:pickem", style="primary"),
+        ButtonSpec("⭐ My VCT", custom_id="vct:nav:me", style="secondary"),
         ButtonSpec("🛡 Teams", custom_id="vct:nav:teams", style="secondary"),
         ButtonSpec("🎯 Players", custom_id="vct:nav:players", style="secondary"),
         ButtonSpec("🔎 Search", custom_id="vct:nav:search", style="secondary"),
@@ -428,6 +452,12 @@ def render_team_panel(profile: dict[str, Any], page: str = "overview", *, roster
             + (f" ({profile.get('win_rate')}%)" if profile.get("win_rate") is not None else ""),
             f"**Recent form:** {' '.join(profile.get('form') or []) or '—'}",
         ]
+        ft = profile.get("form_timeline") or {}
+        if ft.get("streak") and ft["streak"] != "—":
+            lines.append(f"**Current streak:** {ft['streak']} · **Stored series:** {ft.get('total', '—')}")
+        months = ft.get("months") or []
+        if months:
+            lines.append("**Monthly form (last 12 months with matches):** " + " · ".join(f"{m['month']}: {m['wins']}W–{m['losses']}L" for m in months[-6:]))
         if profile.get("rank"):
             lines.append(f"**ArrowWee's Power Ranking:** #{profile['rank']} · {profile['rating']} rating ({profile.get('rating_total_teams', 0)} teams)")
         map_stats = profile.get("map_stats") or {}
@@ -436,6 +466,12 @@ def render_team_panel(profile: dict[str, Any], page: str = "overview", *, roster
             for map_name, stats in sorted(map_stats.items(), key=lambda kv: -kv[1]["played"]):
                 diff = stats["rounds_won"] - stats["rounds_lost"]
                 lines.append(f"• **{map_name}**: {stats['wins']}W–{stats['losses']}L · rounds {stats['rounds_won']}–{stats['rounds_lost']} ({diff:+d})")
+        rated = [(k, v) for k, v in map_stats.items() if v.get("played", 0) >= 3]
+        if rated:
+            best = sorted(rated, key=lambda kv: -(kv[1]["wins"] / kv[1]["played"]))[:3]
+            worst = sorted(rated, key=lambda kv: (kv[1]["wins"] / kv[1]["played"]))[:3]
+            lines.append("**Best maps (min 3 maps):** " + ", ".join(f"{k} {round(v['wins']/v['played']*100,1)}%" for k, v in best))
+            lines.append("**Weakest maps (min 3 maps):** " + ", ".join(f"{k} {round(v['wins']/v['played']*100,1)}%" for k, v in worst))
         events = profile.get("events") or {}
         if events:
             lines.append("\n**Events:** " + ", ".join(f"{clean_event_name(k)} ({v})" for k, v in sorted(events.items(), key=lambda kv: -kv[1])[:6]))
@@ -490,6 +526,19 @@ def render_team_panel(profile: dict[str, Any], page: str = "overview", *, roster
                 + (f" ({profile.get('win_rate')}% win rate)" if profile.get("win_rate") is not None else "")
                 + f" · **Recent form:** {' '.join(profile.get('form') or []) or '—'}"
             )
+            played = int(profile.get("played") or 0)
+            maps_total = sum(int(v.get("played") or 0) for v in (profile.get("map_stats") or {}).values())
+            map_wins = sum(int(v.get("wins") or 0) for v in (profile.get("map_stats") or {}).values())
+            lines.append(
+                f"**All stored matches:** {played} series · {maps_total} maps"
+                + (f" · map win rate {round(map_wins / maps_total * 100, 1)}%" if maps_total else "")
+            )
+            if profile.get("all_time_played") and profile.get("all_time_played") != played:
+                lines.append(f"**All-time stored series:** {profile['all_time_played']} (a filter is active)")
+            flt = profile.get("filters") or {}
+            active = [f"{k}={v}" for k, v in flt.items() if v and v != "all"]
+            if active:
+                lines.append("**Filter:** " + ", ".join(active))
             if profile.get("rank"):
                 lines.append(f"**ArrowWee's Power Ranking:** #{profile['rank']} ({profile['rating']} rating) — proprietary, not official")
             upcoming = profile.get("upcoming") or []
@@ -506,11 +555,9 @@ def render_team_panel(profile: dict[str, Any], page: str = "overview", *, roster
                  "footer": {"text": "Data: GRID Open Access · stored VALORANT matches"}}
     if profile.get("logo"):
         embed["thumbnail"] = {"url": profile["logo"]}
-    sample_note = profile.get("sample_note") or "Statistics count stored GRID matches only. This is not a full career."
-    if page == "overview" and not profile.get("no_stored_matches"):
-        embed["description"] = _truncate(embed["description"] + "\n\n" + sample_note, DISCORD_DESC_LIMIT)
+    sample_note = profile.get("sample_note") or "Historical data coverage is loading."
     embed["fields"] = [
-        {"name": "Sample note", "value": _truncate(sample_note + " Team statistics are not official league tables.", 1024), "inline": False}
+        {"name": "Data coverage", "value": _truncate(sample_note + " Team statistics are not official league tables.", 1024), "inline": False}
     ] if page in ("overview", "performance", "maps", "players") else []
 
     buttons = [
@@ -560,27 +607,44 @@ def render_player_panel(profile: dict[str, Any], page: str = "overview", *, is_f
     if page == "recent":
         recent = profile.get("recent") or []
         if recent:
-            lines = ["**Recent stored match appearances**", ""]
-            for r in recent[:10]:
+            shown = recent[:25]
+            lines = [f"**Recent stored match appearances** ({len(shown)} of {profile.get('total_matches', len(recent))} stored matches)", ""]
+            for r in shown:
                 adr = "—" if r.get("adr") is None else f"{r['adr']:.1f}"
                 kd = "—" if r.get("kd") is None else f"{r['kd']:.2f}"
+                mark = f"{r['result']} · " if r.get("result") else ""
                 lines.append(
-                    f"• `{r.get('match_id')}` · {str(r.get('scheduled_at') or '')[:10]} · "
+                    f"• `{r.get('match_id')}` · {str(r.get('scheduled_at') or '')[:10]} · {mark}"
                     f"**{r.get('team1_name')} {r.get('series1')}–{r.get('series2')} {r.get('team2_name')}**\n"
                     f"   K/D/A {r.get('kills')}/{r.get('deaths')}/{r.get('assists')} · ADR {adr} · K/D {kd} · {r.get('maps')} map(s)"
                 )
+            if len(recent) > len(shown):
+                lines.append(f"\nShowing {len(shown)} most recent. Use `/vct player name: recent: All` for the full list.")
             body = "\n".join(lines)
         else:
             body = "No stored match statistics for this player yet. Use `/vct match <id>` to view a match scorecard."
         embed = {"color": color, "title": f"🎯 {name} — RECENT MATCHES", "description": _truncate(body, DISCORD_DESC_LIMIT)}
     elif page == "performance":
+        ins = profile.get("insights") or {}
+        insight_text = ""
+        if ins:
+            form = ins.get("form")
+            cons = ins.get("consistency")
+            fd = ins.get("form_detail") or {}
+            insight_text = (
+                f"\n\n**ARROWWEE'S PLAYER FORM:** {form if form is not None else 'not enough sample (needs 5 matches)'}"
+                f" · last {fd.get('matches', 0)} matches · K/D {fd.get('kd', '—')} · ADR {fd.get('adr', '—')} · win rate {fd.get('win_rate', '—')}%"
+                f"\n**Consistency Index:** {cons if cons is not None else 'not enough sample (needs 10 maps)'} · last 50 maps"
+                "\nForm = 100 x (0.35 x min(KD/2,1) + 0.35 x min(ADR/200,1) + 0.30 x win rate); without ADR data: 0.55 KD + 0.45 win rate."
+                "\nConsistency = 100 x (1 - min(1, std/mean)) of per-map impact (kills + 0.5 assists - deaths). Both are proprietary ArrowWee's metrics, not official."
+            )
         body = (
-            f"{header}\n\n{_metric_text(metrics)}\n\n"
+            f"{header}\n\n{_metric_text(metrics)}{insight_text}\n\n"
             "K/D = kills / deaths · ADR = damage dealt / rounds · KPR = kills / rounds · APR = assists / rounds.\n"
             "HS is the raw GRID headshot count, not a headshot-kill percentage.\n"
             "ACS, KAST, Rating, first deaths and clutches are not provided by GRID Open Access, so they are not shown.\n"
-            f"Sample: {metrics.get('matches', 0)} stored finished match(es), {metrics.get('maps', 0)} map(s), {metrics.get('rounds', 0)} rounds.\n"
-            f"{profile.get('sample_note') or 'Statistics count stored GRID matches only. This is not a full career.'}"
+            f"This profile: {metrics.get('matches', 0)} stored finished match(es), {metrics.get('maps', 0)} map(s), {metrics.get('rounds', 0)} rounds.\n"
+            f"{profile.get('sample_note') or 'Historical data coverage is loading.'}"
         )
         embed = {"color": color, "title": f"🎯 {name} — PERFORMANCE", "description": _truncate(body, DISCORD_DESC_LIMIT),
                  "footer": {"text": "Calculated from stored GRID Series State player rows"}}
@@ -591,8 +655,10 @@ def render_player_panel(profile: dict[str, Any], page: str = "overview", *, is_f
             for a in agents[:12]:
                 adr = "—" if a.get("adr") is None else f"{a['adr']:.1f}"
                 kd = "—" if a.get("kd") is None else f"{a['kd']:.2f}"
+                usage = f" · {a.get('usage')}% of maps" if a.get("usage") is not None else ""
+                wr = f" · win rate {a.get('win_rate')}%" if a.get("win_rate") is not None else ""
                 lines.append(
-                    f"• **{a['agent']}** — {a['maps']} map(s) · ADR {adr} · K/D {kd} · "
+                    f"• **{a['agent']}** — {a['maps']} map(s){usage}{wr} · ADR {adr} · K/D {kd} · "
                     f"K/D/A {a['kills']}/{a['deaths']}/{a['assists']}"
                 )
             body = "\n".join(lines)
@@ -606,8 +672,9 @@ def render_player_panel(profile: dict[str, Any], page: str = "overview", *, is_f
             for m in maps[:16]:
                 adr = "—" if m.get("adr") is None else f"{m['adr']:.1f}"
                 kd = "—" if m.get("kd") is None else f"{m['kd']:.2f}"
+                wr = f" · win rate {m.get('win_rate')}%" if m.get("win_rate") is not None else ""
                 lines.append(
-                    f"• **{m['map_name']}** — {m['maps']} map(s) · ADR {adr} · K/D {kd} · "
+                    f"• **{m['map_name']}** — {m['maps']} map(s){wr} · ADR {adr} · K/D {kd} · "
                     f"K/D/A {m['kills']}/{m['deaths']}/{m['assists']}"
                 )
             body = "\n".join(lines)
@@ -639,9 +706,18 @@ def render_player_panel(profile: dict[str, Any], page: str = "overview", *, is_f
             lines.append("No stored match statistics for this player yet. Basic identity comes from GRID Central Data; statistics will appear as matches are stored.")
         else:
             lines.append(_metric_text(metrics))
+            rec = profile.get("record") or {}
+            lines.append(
+                f"**Record:** {rec.get('wins', 0)}W–{rec.get('losses', 0)}L"
+                + (f" ({rec.get('win_rate')}% win rate)" if rec.get("win_rate") is not None else "")
+                + f" · **First seen:** {profile.get('first_seen') or '—'} · **Last seen:** {profile.get('last_seen') or '—'}"
+            )
+            flt = profile.get("filters") or {}
+            active = [f"{k}={v}" for k, v in flt.items() if v and v != "all"]
+            if active:
+                lines.append("**Filter:** " + ", ".join(active))
             lines.append("")
-            lines.append(f"**Sample:** {metrics.get('matches', 0)} stored match(es), {metrics.get('maps', 0)} map(s).")
-            lines.append(profile.get("sample_note") or "Statistics count stored GRID matches only. This is not a full career.")
+            lines.append(profile.get("sample_note") or "Historical data coverage is loading.")
         lines.append("")
         lines.append("GRID Open Access does not provide real name, country, age or profile photo; those fields are not shown.")
         lines.append("Use the buttons below for recent matches, performance, agent pool, map performance, teams, events and comparison.")
@@ -856,7 +932,7 @@ def render_stats_panel(result: dict[str, Any]) -> RenderedCard:
                 f"{result.get('formula', '')}\nSample: {result.get('total_players', 0)} player(s) from {result.get('matches', 0)} stored finished match(es), minimum {result.get('min_maps', 2)} maps per player.",
                 1024,
             ), "inline": False},
-            {"name": "Match window", "value": _truncate(result.get("sample_note") or "Statistics count stored GRID matches only. This is not a full career.", 1024), "inline": False},
+            {"name": "Data coverage", "value": _truncate(result.get("sample_note") or "Historical data coverage is loading.", 1024), "inline": False},
             {"name": "Data limits", "value": "ACS, KAST, Rating, headshot-kill % and clutch stats are not provided by GRID Open Access and are not calculated. HS counts are raw GRID headshot counts.", "inline": False},
         ],
         "footer": {"text": "Calculated from stored GRID Series State player rows"},
@@ -959,10 +1035,16 @@ def render_search_panel(results: dict[str, Any]) -> RenderedCard:
     lines.append("🛡 **Teams:** " + (", ".join(t["name"] for t in teams[:6]) or "none found"))
     lines.append("🎯 **Players:** " + (", ".join(p["name"] for p in players[:6]) or "none found"))
     lines.append("🏆 **Events:** " + (", ".join(e["name"] for e in events[:6]) or "none found"))
+    maps = results.get("maps") or []
+    regions = results.get("regions") or []
+    if maps:
+        lines.append("🗺 **Maps:** " + ", ".join(maps[:6]))
+    if regions:
+        lines.append("🌍 **Regions:** " + ", ".join(regions[:4]))
     if matches:
         lines.append("🆚 **Matches:** " + ", ".join(f"`{m['id']}` {m['team1_name']} vs {m['team2_name']}" for m in matches[:4]))
     lines.append("")
-    if not (teams or players or events or matches):
+    if not (teams or players or events or matches or maps or regions):
         lines.append("No local or GRID results found. Try a shorter name, for example `/vct team LOUD` or `/vct player Jamppi`.")
     else:
         lines.append("Pick a result below to open its panel.")
@@ -973,6 +1055,8 @@ def render_search_panel(results: dict[str, Any]) -> RenderedCard:
         selects.append(SelectMenuSpec("vct:pick:player", "Open a player", [_opt(p["name"], p["name"], p.get("team") or p.get("source", "")) for p in players[:25]]))
     if events:
         selects.append(SelectMenuSpec("vct:pick:event", "Open an event", [_opt(e["name"], e["name"]) for e in events[:25]]))
+    if maps:
+        selects.append(SelectMenuSpec("vct:pick:map", "Open map intelligence", [_opt(m, m) for m in maps[:25]]))
     embed = {"color": UPCOMING_BLUE, "title": "🔎 VCT SEARCH", "description": _truncate("\n".join(lines), DISCORD_DESC_LIMIT)}
     return RenderedCard(embeds=[embed], buttons=[_home_button()], selects=selects)
 

@@ -57,3 +57,12 @@ errors (match-scoped where applicable).
 - Historical `finished` rows are never deleted by sync; cancellation only
   touches `upcoming/postponed` rows absent from two complete syncs.
 - Backup = file copy of `data/vct_tracker.sqlite3` (+`-wal`/`-shm` when hot).
+
+
+## Phase 5 additions (see `database/schema_reference.md`)
+
+Historical entity tables: `tournaments`, `teams`, `players`,
+`player_team_appearances`, `series_ingest`, `history_partitions`, view
+`player_team_history`. `matches` adds `tournament_id`, `season`, `stage`,
+`data_version`, `ingest_state`, `source`, `live_feed`. All additions are
+idempotent columns/tables, so older code still runs on a newer DB.

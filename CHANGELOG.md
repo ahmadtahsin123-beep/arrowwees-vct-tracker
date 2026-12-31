@@ -1,5 +1,54 @@
 # Changelog — ArrowWee's VCT Tracker
 
+## 2026-12-31 — Phase 6: premium product features
+
+- Components V2 member dashboard for `/vct home` (discord.py 2.7.1); persistent channel dashboard unchanged.
+- New analytics modules and commands: `/vct meta` (agent pick rates, pick win rates, 5-agent compositions), `/vct maps` (play rates + map detail), `/vct h2h`, `/vct report player|team|event`, `/vct digest`.
+- Player Performance tab adds **ARROWWEE'S PLAYER FORM** (last 10 matches) and **Consistency Index** (last 50 maps) with formula text; team Performance adds monthly form timeline, streak, best/weakest maps (min 3 maps).
+- Personalization: `/vct follow`, `/vct unfollow`, expanded `/vct me` (favourites, matches/results, Pick'em, prefs, recent views, delete data), followed-team DM result notifications (dedup), optional weekly digest post via `/vct admin digest_setup`.
+- Community: `/vct pickem` (winner 3 pts + exact score 2 bonus, lock at start, global/monthly/tournament leaderboards, no betting), `/vct mvp` community vote.
+- Admin: `/vct admin analytics` (aggregate usage + cache hit/miss), `/vct admin entitlement` (tier simulation, all features free).
+- New additive tables: `user_prefs`, `pickem_predictions`, `pickem_champion`, `match_votes`, `analytics_events`, `user_recent`, `notifications_sent`.
+- Fixes found in real-data validation: merge case-duplicate map names; agent win rate uses player-pick rows (previous map-count denominator inflated mirrored picks); team resolution no longer orders by a non-existent column.
+- Tests: 36 passed, 18 subtests passed (12 new product tests). Docs in `product/`, `architecture/`, `features/`, `monetization/`, `performance/`, `testing/`.
+- Not yet deployed; no payments or paid services added.
+
+## 2026-12-31 — Phase 5: historical data engine and complete-history profiles
+
+- Root causes of the small profiles: production discovery window was 90 days
+  back; the old history sync was slow and failed on old GRID Series State
+  data versions (fields such as `forfeited`, `duration`, `updatedAt` are
+  gated by data version); analytics used only `list_match_rows(limit=500)`;
+  failed/stale rows could block the backfill budget.
+- New resumable engine `vct_bot/ingestion.py`: monthly partitions from
+  `VCT_HISTORY_START` (default `2022-05-01`; first GRID VALORANT series is
+  2022-05-09), cursor discovery with checkpoints, version-aware Series State
+  queries (legacy ≤2024, mid 2025, full 2026+, fallback on version error),
+  states DISCOVERED..VALIDATED / FAILED / UNSUPPORTED, retry backoff
+  1h/6h/24h/72h, idempotent batched writes, pause/resume saved in DB.
+- New schema: `tournaments`, `teams`, `players`,
+  `player_team_appearances`, `series_ingest`, `history_partitions`,
+  `player_team_history` view; new `matches` columns `tournament_id`,
+  `season`, `stage`, `data_version`, `ingest_state`, `source`, `live_feed`;
+  new indexes.
+- Two scopes: history ingests all VALORANT tiers (`live_feed=0`); live
+  cards/reminders/dashboard stay major VCT only. Past-due window backfill
+  polls non-major rows silently. `/vct admin backfill status|start|pause|resume|retry|coverage`.
+- Profiles rebuilt on full stored history with SQL aggregates and filters:
+  player (`period`, `event`, `region`, `team`, `agent`, `recent` 5/10/20/50/all),
+  team (`period`, `event`, `region`, `opponent`, `map`), stats explorer,
+  rankings, event overview, compare, search. Coverage blocks show real DB
+  coverage instead of sample-window notes.
+- Archive: `/vct results` gets team/event/region/days/stage filters;
+  `/vct match` accepts GRID ID or search text with optional date.
+- Backups: `vct_bot/backup.py` online SQLite backup + gzip, newest 3,
+  daily bot task; restore/verify CLI. Backups folder ignored by Git.
+- Tests: 24 passed + 18 subtests (new backfill engine, legacy parsing,
+  >500-row profiles, archive query, backup/restore round-trip).
+- Measured local full backfill results and docs: see `historical_data/`,
+  `database/`, `statistics/`, and `production_test_report.md`. Not yet
+  deployed to FadeHost (needs Redeploy after push).
+
 ## 2026-12-29 — Lifetime history backfill and sample window notes
 
 - Why profiles showed few matches: player and team statistics counted only
@@ -150,3 +199,17 @@
 - Live check on series `3024729` confirmed the Open Access key returns `damageTaken`, `firstKill`, map/series `duration`, `weaponKills` (populated), `multikills` (empty for this finished series), and team totals.
 - Added to stored player/game data and scorecards: DT (damage taken), FK (first kill of map), map duration, series duration, and per-map/series team totals (K/D/A, damage, damage taken, HS%, first kills).
 - Added backward-compatible SQLite columns for existing deployments; tests pass (9).
+
+## 2026-12-31 — Phase 5 local full-history validation
+
+- Local test run of the real GRID backfill (throwaway SQLite DB, not production):
+  56/56 monthly partitions from 2022-05 to 2026-12; **7,225 series discovered**;
+  **6,879 VALIDATED** (+3 stored awaiting validation), 323 FAILED (`seriesState
+  missing`), 20 UNSUPPORTED (not finished); **95.2% state coverage**.
+- Stored: 6,882 finished matches, 16,272 maps, 163,173 player-map rows,
+  3,277 players, 573 teams, 534 tournaments; DB file **53.94 MB**, gzip backup
+  **15.28 MB**, restore/integrity test PASSED.
+- Coverage by year (validated/discovered): 2022 54.0%, 2023 67.2%, 2024 98.1%,
+  2025 96.7%, 2026 97.9%. Reports in `historical_data/` and `database/`.
+- Production backfill has not been run in this session (FadeHost panel login
+  unavailable); it starts automatically after Redeploy.

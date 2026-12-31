@@ -11,10 +11,11 @@ import re
 from datetime import datetime, timedelta, timezone
 from typing import Any, Awaitable, Callable
 
-from . import analytics
+from . import analytics, intelligence
 from .competitions import CompetitionFilter, clean_event_name
 from .config import Settings
 from .database import Database
+from .ingestion import HistoryBackfill
 from .models import parse_dt, utc_now
 
 logger = logging.getLogger(__name__)
@@ -70,12 +71,22 @@ class PlatformService:
         self.grid = grid
         self.settings = settings
         self.filter = competition_filter
+        self.backfill = HistoryBackfill(db, grid, settings, competition_filter)
 
     # ---- cache helper -----------------------------------------------------
+    def _bump(self, counter: str) -> None:
+        try:
+            value = int(self.db.get_setting(f"counter_{counter}") or 0) + 1
+            self.db.set_setting(f"counter_{counter}", value)
+        except Exception:
+            pass
+
     async def _cached(self, key: str, ttl: int, loader: Callable[[], Awaitable[Any]]) -> Any | None:
         cached = self.db.cache_get(key)
         if cached is not None:
+            self._bump("cache_hits")
             return cached
+        self._bump("cache_misses")
         if self.grid is None:
             return None
         try:
@@ -141,11 +152,16 @@ class PlatformService:
         )
         return exact or candidates[0]
 
-    async def get_team_data(self, query: str, team_id: str | None = None) -> dict[str, Any] | None:
+    async def get_team_data(
+        self, query: str, team_id: str | None = None, *,
+        period: str = "all", event: str | None = None, region: str | None = None, opponent: str | None = None,
+    ) -> dict[str, Any] | None:
         query = clean_lookup_query(query)
         grid_team = await self._resolve_grid_team(query, team_id) if self.grid is not None else None
         resolved_id = team_id or (str(grid_team.get("id")) if grid_team and grid_team.get("id") else None)
-        profile = analytics.team_profile(self.db, query, resolved_id)
+        profile = analytics.team_profile(
+            self.db, query, resolved_id, period=period, event=event, region=region, opponent=opponent
+        )
         if profile is None and grid_team:
             name = str(grid_team.get("name") or query)
             profile = {
@@ -169,33 +185,31 @@ class PlatformService:
                 profile["id"] = str(grid_team.get("id") or "")
         if profile is None:
             return None
+        profile["form_timeline"] = intelligence.team_form(
+            self.db, str(profile.get("id") or ""), str(profile.get("name") or query)
+        )
         profile["sample_note"] = self.sample_note()
         return profile
 
     def sample_note(self) -> str:
-        """Explain which matches the stored statistics cover."""
-        back = self.settings.discovery_back_days
-        fwd = self.settings.discovery_days
+        """Compact historical data coverage label built from real DB values."""
+        c = self.backfill.coverage_summary()
+        start = c.get("period_start") or "—"
+        end = c.get("period_end") or "—"
+        last = c.get("last_sync")
+        last_txt = str(last)[:16].replace("T", " ") if last else "not yet"
+        title = "CAREER DATA COVERAGE" if c.get("complete") and c.get("done") else "HISTORICAL DATA COVERAGE (INCOMPLETE)"
         base = (
-            "Statistics count stored GRID matches only. "
-            f"Normal discovery window: last {back} days back and {fwd} days forward."
+            f"**{title}** — GRID VALORANT HISTORY\n"
+            f"Period: {start} → {end} · Matches: {c['matches']} · Maps: {c['maps']} · "
+            f"Player appearances: {c['player_appearances']} · Series State coverage: {c['coverage_percent']}% · "
+            f"Last synchronized: {last_txt} UTC"
         )
-        start_dt = _parse_iso_day(self.settings.history_start)
-        if start_dt is None:
-            return base + " Older matches are not loaded, so this is not a full career."
-        cursor = _parse_iso_day(self.db.get_setting("history_cursor") or "")
-        start_day = start_dt.date().isoformat()
-        if cursor is None or cursor > start_dt:
-            loaded_to = (cursor.date().isoformat() if cursor else (utc_now() - timedelta(days=back)).date().isoformat())
-            return (
-                base
-                + f" History backfill is loading older matches: loaded back to {loaded_to}, "
-                + f"target {start_day}. This is not a full career yet."
-            )
-        return (
-            base
-            + f" History backfill is complete back to {start_day}; very old or small events may be missing from GRID Open Access."
-        )
+        if not c.get("complete"):
+            base += f"\nHistorical data currently incomplete — {c['coverage_percent']}% of discovered match states processed."
+        elif c.get("unsupported") or c.get("failed"):
+            base += f"\nGRID Open Access has no usable state for {c.get('unsupported', 0)} series; {c.get('failed', 0)} failed."
+        return base
 
     async def get_roster(self, team_id: str | None) -> dict[str, Any]:
         if self.grid is None:
@@ -243,9 +257,16 @@ class PlatformService:
             key=lambda p: (0 if p["name"].lower() == ql else (1 if p["name"].lower().startswith(ql) else 2), p["name"].lower()),
         )[:10]
 
-    async def get_player_data(self, query: str, player_id: str | None = None) -> dict[str, Any] | None:
+    async def get_player_data(
+        self, query: str, player_id: str | None = None, *,
+        period: str = "all", event: str | None = None, region: str | None = None,
+        team: str | None = None, agent: str | None = None, recent_limit: int | None = 10,
+    ) -> dict[str, Any] | None:
         query = clean_lookup_query(query)
-        profile = analytics.player_profile(self.db, query, player_id)
+        profile = analytics.player_profile(
+            self.db, query, player_id, period=period, event=event, region=region,
+            team=team, agent=agent, recent_limit=recent_limit,
+        )
         resolved_id = player_id or (profile.get("id") if profile else None)
         grid_player = None
         if self.grid is not None:
@@ -295,6 +316,7 @@ class PlatformService:
         else:
             profile["current_team"] = profile.get("team") or "Unknown"
             profile["current_team_id"] = ""
+        profile["insights"] = intelligence.player_form(self.db, str(profile.get("id") or "")) if profile.get("id") else None
         profile["sample_note"] = self.sample_note()
         return profile
 
@@ -554,6 +576,8 @@ class PlatformService:
             "players": list(merged_players.values())[:8],
             "events": [{"name": name, "id": "", "source": "stored"} for name in local["events"]],
             "matches": local["matches"],
+            "maps": local.get("maps") or [],
+            "regions": local.get("regions") or [],
         }
 
     # ---- dashboard --------------------------------------------------------

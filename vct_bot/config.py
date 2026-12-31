@@ -32,11 +32,15 @@ def load_dotenv(path: Path | None = None) -> None:
 
 
 def _history_start_env() -> str:
-    """First date of the one-time history backfill. Set off/none to disable."""
-    raw = os.getenv("VCT_HISTORY_START", "2022-04-01").strip()
+    """First date of the history backfill. Set off/none to disable.
+
+    GRID Open Access VALORANT series currently start on 2022-05-09, so the
+    default partition start is 2022-05-01.
+    """
+    raw = os.getenv("VCT_HISTORY_START", "2022-05-01").strip()
     if raw.lower() in ("off", "none", "disabled", "0"):
         return ""
-    return raw or "2022-04-01"
+    return raw or "2022-05-01"
 
 
 def _int_env(name: str, default: int | None = None) -> int | None:
@@ -60,7 +64,7 @@ class Settings:
     db_path: Path = ROOT / "data" / "vct_tracker.sqlite3"
     discovery_days: int = 60
     discovery_back_days: int = 45
-    history_start: str = "2022-04-01"
+    history_start: str = "2022-05-01"
     discovery_interval_seconds: int = 900
     poll_interval_seconds: int = 60
     dashboard_interval_seconds: int = 300

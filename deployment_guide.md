@@ -48,3 +48,35 @@ part of every release.
 
 Redeploy `ba9f184` as soon as the free daily deploy quota resets, then
 verify Series State success via backfill (see real_api_test_results.md).
+
+
+## Phase 5 deployment notes (2026-12-31)
+
+1. Push `main`; FadeHost Overview → Redeploy (free plan has no auto-deploy).
+2. On startup the bot creates its SQLite schema additions automatically
+   (idempotent `ALTER TABLE`/`CREATE TABLE`) and keeps existing data.
+3. Check Discord: `/vct status` should include a `backfill` section;
+   `/vct admin backfill status` should show partitions and pending count.
+4. Backfill runs by itself (≤300 series / 140 s per 15-min cycle). Use
+   `/vct admin pause|resume|retry` if needed; state survives restarts.
+5. Optional env: `VCT_HISTORY_START=2022-05-01` (default in code).
+6. Verify `/vct player aspas`, `/vct team FUT` grow as coverage increases;
+   coverage block shows the percentage and "incomplete" label until done.
+7. Backups appear in `backups/` (newest 3, gzip). No secrets are stored in
+   backups beyond DB settings.
+
+## Phase 6 deployment notes (2026-12-31)
+
+1. Redeploy after push (free plan has no auto-deploy). Startup creates the
+   new additive tables (`user_prefs`, `pickem_predictions`, `pickem_champion`,
+   `match_votes`, `analytics_events`, `user_recent`, `notifications_sent`).
+2. Discord checks: `/vct home` (Components V2 ephemeral dashboard), `/vct meta`,
+   `/vct maps map:Ascent`, `/vct h2h FUT NAVI`, `/vct report kind:Player name:aspas`,
+   `/vct digest`, `/vct follow kind:team name:FUT`, `/vct me`, `/vct pickem`,
+   `/vct mvp <finished match id>`, `/vct admin analytics`.
+3. Existing persistent dashboard/messages keep using embeds; only `/vct home`
+   uses Components V2 (discord.py 2.7.1).
+4. No new environment variables are required. All features are free; the
+   entitlement layer is simulation only (`/vct admin entitlement`).
+5. Historical backfill continues automatically; `/vct admin backfill status`
+   shows progress and coverage.

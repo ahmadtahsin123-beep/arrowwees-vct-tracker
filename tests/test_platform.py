@@ -79,7 +79,19 @@ class FakeGrid:
         self.calls["discover_series"] += 1
         return [match_from_central_node(n) for n in self.nodes], []
 
-    async def get_series_state(self, series_id: str):
+    async def discover_series_page(self, *, start=None, end=None, title_id=None, after=None):
+        self.calls["discover_series_page"] += 1
+        out = []
+        for n in self.nodes:
+            ts = n["startTimeScheduled"]
+            if start is not None and ts < start.isoformat():
+                continue
+            if end is not None and ts >= end.isoformat():
+                continue
+            out.append(match_from_central_node(n))
+        return out, {"has_next": False, "end_cursor": None, "total_count": len(out)}, []
+
+    async def get_series_state(self, series_id: str, *, scheduled_at=None):
         self.calls["get_series_state"] += 1
         raw = self.states.get(series_id)
         if raw is None:
@@ -448,54 +460,232 @@ class HistoryBackfillTests(unittest.IsolatedAsyncioTestCase):
         self.settings = Settings(
             guild_id=1, channel_id=555, alerts_role_id=888, db_path=self.db_path,
             reminder_minutes=15, data_delay_minutes=5, stale_seconds=600,
-            discovery_days=60, discovery_back_days=45, history_start="2024-01-01",
+            discovery_days=60, discovery_back_days=45, history_start="2024-06-01",
         )
-
-        class DateAwareGrid(FakeGrid):
-            async def discover_series(self, *, start=None, end=None, title_id=None, days=60):
-                self.calls["discover_series"] += 1
-                out = []
-                for n in self.nodes:
-                    ts = n["startTimeScheduled"]
-                    if start is not None and ts < start.isoformat():
-                        continue
-                    if end is not None and ts >= end.isoformat():
-                        continue
-                    out.append(match_from_central_node(n))
-                return out, []
-
-        self.grid = DateAwareGrid()
+        self.grid = FakeGrid()
         template = copy.deepcopy(self.grid.nodes[0])
         template["id"] = "8001"
         template["startTimeScheduled"] = "2024-06-10T12:00:00Z"
         template["updatedAt"] = "2024-06-10T15:00:00Z"
         self.grid.nodes.append(template)
+        self.grid.states["8001"] = copy.deepcopy(load_fixture("series_state_final.json"))
         self.service = VCTService(self.db, self.grid, CompetitionFilter(), self.settings)
 
     async def asyncTearDown(self):
         self.db.close()
         self.tmp.cleanup()
 
-    async def test_history_window_loads_old_series_and_advances_cursor(self):
+    async def test_history_engine_discovers_fetches_and_resumes(self):
         now = utc(2026, 12, 29, 22, 0)
-        # Pretend the previous window ended on 2024-07-01.
-        self.db.set_setting("history_cursor", "2024-07-01T00:00:00+00:00")
         report = await self.service.sync_schedule(now)
         self.assertTrue(report.ok, report.error)
-        self.assertIsNotNone(self.db.get_match_row("8001"))
-        self.assertEqual(self.db.get_setting("history_cursor"), "2024-06-01T00:00:00+00:00")
-        self.assertIn("new=1", report.history or "")
+        row = self.db.get_match_row("8001")
+        self.assertIsNotNone(row)
+        self.assertEqual(row["status"], "finished")
+        ingest = self.db.get_series_ingest("8001")
+        self.assertEqual(ingest["state"], "VALIDATED")
+        self.assertGreater(len(self.db.get_games("8001")), 0)
+        self.assertEqual(self.db.get_partition("2024-06")["status"], "DISCOVERED")
+        self.assertTrue(str(self.db.get_setting("history_cursor")).startswith("2024-10-01"))
 
-    async def test_sample_note_states_backfill_progress_and_window(self):
+        games_before = len(self.db.get_games("8001"))
+        stats_before = len(self.db.all_stats_rows())
+        attempts_before = int(self.db.get_series_ingest("8001")["attempts"])
+        # A second cycle must not create duplicate maps, player rows or refetch.
+        await self.service.backfill.run_cycle(now)
+        self.assertEqual(len(self.db.get_games("8001")), games_before)
+        self.assertEqual(len(self.db.all_stats_rows()), stats_before)
+        self.assertEqual(int(self.db.get_series_ingest("8001")["attempts"]), attempts_before)
+
+        # Entity tables are indexed from the stored match.
+        self.assertIsNotNone(self.db._fetchone("SELECT * FROM teams WHERE id=?", ("101",)))
+        self.assertIsNotNone(self.db._fetchone("SELECT * FROM tournaments LIMIT 1"))
+        self.assertGreater(len(self.db._fetchall("SELECT * FROM player_team_history")), 0)
+
+        cov = self.service.backfill.coverage_summary()
+        self.assertGreaterEqual(cov["done"], 1)
+        self.assertGreaterEqual(cov["maps"], 1)
+        self.assertGreaterEqual(cov["player_appearances"], 1)
+        self.assertFalse(cov["complete"])
+        by_year = {r["year"]: r for r in self.service.backfill.coverage_by_year()}
+        self.assertGreaterEqual(by_year["2024"]["fetched"], 1)
+        self.assertGreaterEqual(by_year["2024"]["maps"], 1)
+
         platform = PlatformService(self.db, None, self.settings, CompetitionFilter())
         note = platform.sample_note()
-        self.assertIn("last 45 days back and 60 days forward", note)
-        self.assertIn("not a full career", note)
-        self.db.set_setting("history_cursor", "2024-01-01T00:00:00+00:00")
+        self.assertIn("INCOMPLETE", note)
+        self.assertIn("Series State coverage", note)
+        self.assertIn("Historical data currently incomplete", note)
+        for part in self.db.list_partitions():
+            self.db.update_partition(part["id"], status="DISCOVERED")
         done = platform.sample_note()
-        self.assertIn("complete back to 2024-01-01", done)
-        self.assertNotIn("not a full career", done)
+        self.assertIn("CAREER DATA COVERAGE", done)
+        self.assertNotIn("currently incomplete", done.lower())
+
+    async def test_pause_resume_retry_and_status(self):
+        now = utc(2026, 12, 29, 22, 0)
+        self.service.backfill.pause()
+        report = await self.service.sync_schedule(now)
+        self.assertTrue(report.ok, report.error)
+        self.assertEqual(report.history, "paused")
+        self.assertIsNone(self.db.get_series_ingest("8001"))
+        self.assertEqual(self.db.get_partition("2024-06")["status"], "PENDING")
+        self.service.backfill.resume()
+        self.service.backfill.retry_failed("8001")
+        status = self.service.backfill.status()
+        self.assertIn("partitions", status)
+        self.assertIn("estimated_cycles_remaining", status)
+        self.assertIn("rate_limits", status)
+        self.assertFalse(status["paused"])
+
+    async def test_legacy_state_parsing_accepts_missing_newer_fields(self):
+        payload = {"data": {"seriesState": {
+            "id": "562389", "version": "1.7",
+            "teams": [
+                {"id": "1", "name": "Angry Titans", "won": False, "score": 1},
+                {"id": "2", "name": "ALTERNATE aTTaX", "won": False, "score": 1},
+            ],
+            "games": [
+                {"id": "g1", "sequenceNumber": 1, "map": {"name": "pearl"}, "teams": [
+                    {"id": "1", "name": "Angry Titans", "won": True, "score": 13, "players": [
+                        {"id": "p1", "name": "Lime", "character": {"name": "jett"}, "kills": 20, "deaths": 10, "killAssistsGiven": 5},
+                    ]},
+                    {"id": "2", "name": "ALTERNATE aTTaX", "won": False, "score": 7, "players": []},
+                ]},
+                {"id": "g2", "sequenceNumber": 2, "map": {"name": "split"}, "teams": [
+                    {"id": "1", "name": "Angry Titans", "won": False, "score": 7, "players": [
+                        {"id": "p1", "name": "Lime", "character": {"name": "jett"}, "kills": 15, "deaths": 12, "killAssistsGiven": 2},
+                    ]},
+                    {"id": "2", "name": "ALTERNATE aTTaX", "won": True, "score": 13, "players": []},
+                ]},
+            ],
+        }}}
+        state = state_from_grid(payload, "562389")
+        self.assertEqual(state.data_version, "1.7")
+        self.assertTrue(state.finished)
+        self.assertEqual(len(state.games), 2)
+        p = state.games[0].players[0]
+        self.assertEqual(p.kills, 20)
+        self.assertEqual(p.headshots, 0)
+        self.assertIsNone(p.first_kill)
+        self.assertEqual(p.rounds_played, 20)
+
+    async def test_grid_client_uses_legacy_query_and_falls_back(self):
+        from vct_bot.grid_client import GridClient, GridError
+        from vct_bot.queries import SERIES_STATE_LEGACY_QUERY, SERIES_STATE_MID_QUERY, SERIES_STATE_QUERY
+
+        calls: list[str] = []
+
+        class Probe(GridClient):
+            async def _post(self, url, query, variables, *, bucket, min_interval):
+                calls.append(query)
+                if query in (SERIES_STATE_QUERY, SERIES_STATE_MID_QUERY):
+                    raise GridError("GRID GraphQL error: Requested field is only available from version 3.48")
+                return {"data": {"seriesState": {"id": "1", "version": "1.7", "teams": [], "games": []}}}
+
+        grid = Probe("test-key")
+        try:
+            await grid.get_series_state("1", scheduled_at=utc(2023, 5, 1))
+            self.assertEqual(calls, [SERIES_STATE_LEGACY_QUERY])
+            calls.clear()
+            await grid.get_series_state("2", scheduled_at=utc(2026, 5, 1))
+            self.assertEqual(calls[0], SERIES_STATE_QUERY)
+            self.assertEqual(len(calls), 3)
+        finally:
+            await grid.close()
+
+    async def test_profiles_use_all_history_beyond_500_rows(self):
+        now_iso = iso(utc_now())
+        rows_m = []
+        rows_g = []
+        rows_p = []
+        base = utc(2024, 1, 1)
+        for i in range(520):
+            mid = f"bulk{i}"
+            when = iso(base + timedelta(hours=10 * i))
+            rows_m.append((mid, "Bulk Cup", "Bulk Cup", "EMEA", when, "finished", "T1", "Team Alpha", "ALP", "T2", "Team Bravo", "BRV", 2, 0, "T1", "2024", now_iso, now_iso))
+            rows_g.append((mid, 1, "ascent", 13, 7, "T1", now_iso))
+            rows_p.append((mid, 1, "pbulk", "BulkPlayer", "T1", "Team Alpha", "jett", 10, 5, 3, 0, 1000, 500, None, 20, 0, now_iso))
+        with self.db.batch():
+            self.db.conn.executemany(
+                "INSERT INTO matches(id,event_name,tournament_name,region,scheduled_at,status,team1_id,team1_name,team1_short,team2_id,team2_name,team2_short,series1,series2,winner_team_id,season,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                rows_m,
+            )
+            self.db.conn.executemany(
+                "INSERT INTO games(match_id,game_number,map_name,team1_score,team2_score,winner_team_id,updated_at) VALUES(?,?,?,?,?,?,?)",
+                rows_g,
+            )
+            self.db.conn.executemany(
+                "INSERT INTO player_stats(match_id,game_number,player_id,name,team_id,team_name,agent,kills,deaths,assists,headshots,damage_dealt,damage_taken,first_kill,rounds_played,net_worth,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                rows_p,
+            )
+        team = analytics.team_profile(self.db, "Team Alpha")
+        self.assertEqual(team["played"], 520)
+        self.assertEqual(team["wins"], 520)
+        self.assertEqual(team["map_stats"]["ascent"]["played"], 520)
+        player = analytics.player_profile(self.db, "BulkPlayer")
+        self.assertEqual(player["metrics"]["matches"], 520)
+        self.assertEqual(player["metrics"]["maps"], 520)
+        self.assertEqual(player["record"]["wins"], 520)
+        self.assertEqual(player["agents"][0]["usage"], 100.0)
+        self.assertEqual(player["agents"][0]["win_rate"], 100.0)
+        filtered = analytics.player_profile(self.db, "BulkPlayer", period="previous_season", now=utc(2024, 9, 1))
+        self.assertIsNone(filtered)
+        current = analytics.team_profile(self.db, "Team Alpha", period="current_season", now=utc(2024, 9, 1))
+        self.assertEqual(current["played"], 520)
+        self.assertEqual(current["all_time_played"], 520)
+        recent10 = analytics.player_profile(self.db, "BulkPlayer", recent_limit=10)
+        self.assertEqual(len(recent10["recent"]), 10)
+        every = analytics.player_profile(self.db, "BulkPlayer", recent_limit=None)
+        self.assertEqual(len(every["recent"]), 520)
 
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class BackupAndArchiveTests(unittest.TestCase):
+    def test_results_filter_query(self):
+        from vct_bot.database import Database
+        with tempfile.TemporaryDirectory() as td:
+            db = Database(Path(td) / "archive.sqlite3")
+            now = utc(2026, 12, 31, 12, 0)
+            rows = [
+                ("a1", "2026-12-20T12:00:00+00:00", "Masters Bangkok", "VCT Masters Bangkok", "EMEA", 1),
+                ("a2", "2026-10-31T12:00:00+00:00", "Challengers EMEA", "Valorant Challengers EMEA", "EMEA", 0),
+                ("a3", "2025-03-05T12:00:00+00:00", "Kickoff", "VCT Americas Kickoff", "Americas", 1),
+            ]
+            for mid, when, ev, tour, region, live in rows:
+                db._execute(
+                    "INSERT INTO matches(id,event_id,tournament_name,event_name,title_name,region,taxonomy,scheduled_at,status,team1_id,team1_name,team1_short,team2_id,team2_name,team2_short,series1,series2,winner_team_id,live_feed,created_at,updated_at) "
+                    "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (mid, mid, tour, ev, "VALORANT", region, "Other" if not live else "Stage 1", when, "finished",
+                     "1", "Team Alpha", "ALP", "2", "Team Bravo", "BRV", 2, 0, "1", live, when, when),
+                )
+            self.assertEqual([r["id"] for r in db.query_results(team="alpha")], ["a1", "a2", "a3"])
+            self.assertEqual([r["id"] for r in db.query_results(team="alpha", days=60, now=now)], ["a1"])
+            self.assertEqual([r["id"] for r in db.query_results(event="challengers")], ["a2"])
+            self.assertEqual([r["id"] for r in db.query_results(region="Americas")], ["a3"])
+            self.assertEqual(len(db.recent_results(10)), 2)  # live feed only
+            self.assertEqual(len(db.recent_results(10, include_all=True)), 3)
+            db.close()
+
+    def test_backup_and_restore_roundtrip(self):
+        from vct_bot import backup
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            live = td_path / "live" / "vct.sqlite3"
+            db = Database(live)
+            db.set_setting("probe", "value-1")
+            db.close()
+            out = td_path / "backups"
+            first = backup.create_backup(live, out, keep=2)
+            second = backup.create_backup(live, out, keep=2)
+            self.assertTrue(first.exists() and second.exists())
+            self.assertLess(first.stat().st_size, 100_000)
+            restored = td_path / "restore" / "restored.sqlite3"
+            result = backup.restore_backup(second, restored)
+            self.assertTrue(result["ok"])
+            check = Database(restored)
+            self.assertEqual(check.get_setting("probe"), "value-1")
+            check.close()
