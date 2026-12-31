@@ -11,11 +11,11 @@ Generated: 2026-12-31 18:18 UTC (local test run).
 ## Production
 
 - After Redeploy, the bot runs the same engine automatically in its 15-minute sync loop (≤4 discovery pages, ≤300 series / 140 s per cycle).
-- Progress is visible with `/vct admin backfill status` and `/vct admin backfill coverage`.
+- Progress is visible with `/backfill status` and `/backfill coverage`.
 - State is saved in `history_partitions`, `series_ingest`, and `settings.history_cursor`; restarts resume without duplicates.
 - Production backfill has NOT been run yet in this session (FadeHost panel access unavailable). Its numbers will be its own; this local run proves the engine and gives measured storage.
 
 ## Resume / retry rules
 
 - `FAILED` series retry after 1 h, 6 h, 24 h, then 72 h; `seriesState missing` remains unavailable.
-- `/vct admin backfill retry` clears retry times; `/vct admin backfill start` resumes paused partitions.
+- `/backfill retry` clears retry times; `/backfill start` resumes paused partitions.

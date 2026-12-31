@@ -140,6 +140,6 @@ deployed or run live in production this session.
   restore test PASSED. Reports: `historical_data/`, `database/`.
 - Tests: `python -m pytest -q tests` -> 36 passed, 18 subtests passed.
   `py_compile` OK. discord.py 2.7.1 Components V2 dashboard serializes.
-- Pending after owner redeploys: `/vct status`, `/vct admin backfill status`,
+- Pending after owner redeploys: `/vct status`, `/backfill status`,
   `/vct home`, new Phase 6 commands, profiles (aspas/FUT) coverage block,
   mobile Components V2 check.

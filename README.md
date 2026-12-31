@@ -62,7 +62,7 @@ GRID Open Access (earliest verified GRID series: 2022-05-09):
   (`live_feed=1`). Lower-tier matches are searchable in history/archive.
 - **Archive commands**: `/vct results` filters (team, event, region, days,
   stage); `/vct match` accepts a GRID ID or search text + optional date.
-- **Admin backfill commands**: `/vct admin backfill status|start|pause|resume|retry|coverage`
+- **Admin backfill commands**: `/backfill status|start|pause|resume|retry|coverage`
   (Manage Server only; single worker; state saved in DB; resumes after restart).
 - **Backups**: daily consistent SQLite backup (online backup API + gzip,
   newest 3 kept in `backups/`), with restore/verify CLI in `vct_bot/backup.py`.
@@ -133,9 +133,11 @@ Member commands (`/vct ...`):
 | `follow <kind> <name>` / `unfollow <kind> [name]` | Follow teams, players, events, regions, maps |
 | `mvp <match_id>` | Community MVP vote for a finished match |
 
-Discord limits a command group to 25 children, so `/vct` has 24 member commands
-plus the `admin` group. Schedule, favourites and alerts are reached through
-`/vct upcoming`, `/vct me`, the dashboard buttons and `/vct admin setup-alerts`.
+Discord limits a command group to 25 children and allows only one level of
+nesting, so `/vct` has 24 member commands plus the `admin` group, and the
+backfill controls are a separate top-level group: `/backfill status|start|pause|resume|retry|coverage`.
+Schedule, favourites and alerts are reached through `/vct upcoming`, `/vct me`,
+the dashboard buttons and `/vct admin setup-alerts`.
 
 Admin commands (`/vct admin ...`, Manage Server): `configure`, `cache`,
 `health`, `status`, `alerts`, `set-channel`, `set-alerts-role`,

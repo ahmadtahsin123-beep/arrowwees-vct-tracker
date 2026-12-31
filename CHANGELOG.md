@@ -12,7 +12,7 @@
 
 - New `vct_bot/data_quality.py`: re-aligns old GRID matches whose match-row team IDs/names were swapped against the Series State player rows (171 matches on the local full-history test DB: 170 ID swaps, 1 changed-ID mapping). Match rows take the player/game team IDs and names; shorts/logos stay on their side. Missing Series State team rows are added to `teams`.
 - Runs once on startup for stored rows (`team_identity_repair_v1` setting) and on every `save_series_state` for newly ingested/updated rows, so resumed production backfill stays correct.
-- Read-only quality check (`data_quality.check`) reports team identity mismatches, unknown player teams, unknown game/series winners, series score conflicts and unresolved map/agent rows. `/vct admin backfill coverage` now shows the quality result; known GRID source gaps (forfeit/tied map scores, unfinished map player rows, series without player rows) are shown separately.
+- Read-only quality check (`data_quality.check`) reports team identity mismatches, unknown player teams, unknown game/series winners, series score conflicts and unresolved map/agent rows. `/backfill coverage` now shows the quality result; known GRID source gaps (forfeit/tied map scores, unfinished map player rows, series without player rows) are shown separately.
 - Removed dead preference lookup code in `Bot.send_followed_notifications`.
 - Tests: 39 passed, 18 subtests passed (3 new data quality tests in `tests/test_data_quality.py`). Local full-history DB after repair: quality OK, 0 hard issues, 0 remaining mismatches.
 
@@ -49,7 +49,7 @@
   new indexes.
 - Two scopes: history ingests all VALORANT tiers (`live_feed=0`); live
   cards/reminders/dashboard stay major VCT only. Past-due window backfill
-  polls non-major rows silently. `/vct admin backfill status|start|pause|resume|retry|coverage`.
+  polls non-major rows silently. `/backfill status|start|pause|resume|retry|coverage`.
 - Profiles rebuilt on full stored history with SQL aggregates and filters:
   player (`period`, `event`, `region`, `team`, `agent`, `recent` 5/10/20/50/all),
   team (`period`, `event`, `region`, `opponent`, `map`), stats explorer,

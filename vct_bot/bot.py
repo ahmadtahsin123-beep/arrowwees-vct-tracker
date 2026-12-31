@@ -1259,8 +1259,12 @@ class VCTBot(discord.Client):
             )
 
         # ---- historical backfill administration ---------------------------
-        backfill = app_commands.Group(name="backfill", description="Historical data backfill controls")
-        admin.add_command(backfill)
+        # Discord allows command groups to nest only one level, so backfill is a
+        # top-level group (its commands keep Manage Server permission checks).
+        backfill = app_commands.Group(
+            name="backfill", description="Historical data backfill controls",
+            default_permissions=discord.Permissions(manage_guild=True),
+        )
 
         @backfill.command(name="status", description="Show historical backfill progress, queue and database usage")
         async def backfill_status(interaction: discord.Interaction):
@@ -1372,6 +1376,7 @@ class VCTBot(discord.Client):
             await interaction.followup.send(f"Poll: {result} · Reminders: {reminders}", ephemeral=True)
 
         self.tree.add_command(vct, guild=self.guild_obj)
+        self.tree.add_command(backfill, guild=self.guild_obj)
 
     @staticmethod
     def _normalise_region(value: str | None) -> str | None:

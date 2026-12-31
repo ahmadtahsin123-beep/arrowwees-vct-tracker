@@ -79,7 +79,7 @@ so a restart resumes automatically. No concurrent workers are created.
   new completions (including lower-tier events) enter the DB without cards.
 - History partitions are only used for the bulk backfill; after they are
   `DISCOVERED` and no candidates remain, the same code is a no-op.
-- Re-running `/vct admin backfill start` after completion only fills new
+- Re-running `/backfill start` after completion only fills new
   series/retries failures; it never refetches VALIDATED rows.
 
 ## Priority and resource limits
