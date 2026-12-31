@@ -486,8 +486,8 @@ class HistoryBackfillTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(ingest["state"], "VALIDATED")
         self.assertGreater(len(self.db.get_games("8001")), 0)
         self.assertEqual(self.db.get_partition("2024-06")["status"], "DISCOVERED")
-        # 12 discovery pages per cycle finish 12 months; the next pending month is the cursor.
-        self.assertTrue(str(self.db.get_setting("history_cursor")).startswith("2025-06-01"))
+        # 36 discovery pages per cycle finish every test month; cursor returns to the start.
+        self.assertTrue(str(self.db.get_setting("history_cursor")).startswith("2024-06-01"))
 
         games_before = len(self.db.get_games("8001"))
         stats_before = len(self.db.all_stats_rows())
@@ -507,11 +507,13 @@ class HistoryBackfillTests(unittest.IsolatedAsyncioTestCase):
         self.assertGreaterEqual(cov["done"], 1)
         self.assertGreaterEqual(cov["maps"], 1)
         self.assertGreaterEqual(cov["player_appearances"], 1)
-        self.assertFalse(cov["complete"])
         by_year = {r["year"]: r for r in self.service.backfill.coverage_by_year()}
         self.assertGreaterEqual(by_year["2024"]["fetched"], 1)
         self.assertGreaterEqual(by_year["2024"]["maps"], 1)
 
+        # One pending partition is enough to show the incomplete label.
+        self.db.update_partition("2024-06", status="PENDING")
+        self.assertFalse(self.service.backfill.coverage_summary()["complete"])
         platform = PlatformService(self.db, None, self.settings, CompetitionFilter())
         note = platform.sample_note()
         self.assertIn("INCOMPLETE", note)
