@@ -1,5 +1,15 @@
 # Changelog — ArrowWee's VCT Tracker
 
+## 2027-01-01 — Phase 7: text-first UI redesign
+
+- **Native embeds are the default again:** `views.card_kwargs()` now always returns `{"embed": ...}` with the original text embed. It no longer renders PNG/GIF attachments. All panels, match cards, scorecards, reports, reminders, alerts, Pick'em, MVP and admin panels return to native Discord text automatically. Buttons, selects, modals and custom IDs are unchanged.
+- **Dashboard:** `/vct home` is a text-only Components V2 layout with header (source, timezone Asia/Kolkata, freshness, delay), LIVE NOW, UPCOMING MATCHES (5 blocks), UPCOMING EVENTS (3), RECENT RESULTS (5), MY FOLLOWING, footer note and the same navigation buttons. The full-dashboard PNG and MediaGallery are removed. The persistent channel dashboard embed is rebuilt in the same order with a footer that shows the last successful update.
+- **Freshness:** `Platform.dashboard_data()` adds `last_update` from the last successful `discovery` ingest run, else the newest stored match update. The UI never claims a refresh when the last run failed.
+- **Selective images:** team panels already used the GRID team logo thumbnail; match cards now use the first verified team logo as a thumbnail. No player photos or event posters are invented (GRID Open Access does not provide them).
+- **`vct_bot/graphics.py`** is now an optional export helper only. No runtime module calls it. Pillow stays in `requirements.txt` for this helper.
+- **Docs:** added `ui_redesign.md`, `discord_embed_design.md`, `graphics_module_audit.md`, `image_asset_policy.md`, `player_profile_layout.md`, `team_profile_layout.md`, `match_card_layout.md`, `dashboard_layout.md`, `mobile_ui_testing.md`, `production_ui_test_report.md`; updated README.
+- **Tests:** added `tests/test_ui_text_first.py` (text-first source and dashboard layout checks).
+
 ## 2027-01-01 — Image cards, animated live cards and command limit fix
 
 - **Fixed production crash loop:** `/vct` had 28 children (24 commands + admin + backfill groups) while Discord allows at most 25 per command group, so startup failed with `ValueError: maximum number of child commands exceeded`. Removed three redundant top-level commands — `/vct schedule` (use `/vct upcoming`), `/vct favorites` (use `/vct me` or the dashboard button) and `/vct alerts` (use the alerts panel buttons or `/vct admin setup-alerts`). `/vct` now has exactly 25 children.

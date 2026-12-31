@@ -292,6 +292,10 @@ def render_match_card(match: MatchRecord, state: SeriesState | None, settings: S
         )
         embed["fields"] = []
 
+    # Selective visual accent: a verified team logo when GRID provides one.
+    logo = match.team1.logo_url or match.team2.logo_url
+    if logo and str(logo).startswith(("https://", "http://")):
+        embed["thumbnail"] = {"url": str(logo)}
     for g in match.games:
         select_options.append({"label": f"Map {g.number} — {g.map_name}", "value": str(g.number)})
     card = RenderedCard(content="", embeds=[embed], buttons=buttons, select_options=select_options)

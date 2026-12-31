@@ -583,11 +583,24 @@ class PlatformService:
     # ---- dashboard --------------------------------------------------------
     async def dashboard_data(self) -> dict[str, Any]:
         events = await self.upcoming_events()
+        last_update = None
+        try:
+            run = self.db.last_ingest_run("discovery")
+            if run and run.get("ok"):
+                last_update = run.get("finished_at")
+            if not last_update:
+                row = self.db._fetchone(
+                    "SELECT MAX(data_updated_at) AS t FROM matches WHERE data_updated_at IS NOT NULL"
+                )
+                last_update = row.get("t") if row else None
+        except Exception:
+            last_update = None
         return {
             "live": self.db.list_match_rows(statuses=("live",), limit=5),
             "upcoming": self.db.list_upcoming_rows(limit=200),
             "results": self.db.recent_results(limit=8),
             "events": events,
             "now": utc_now(),
+            "last_update": last_update,
             "data_delay_minutes": self.settings.data_delay_minutes,
         }

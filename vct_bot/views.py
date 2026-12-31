@@ -1,12 +1,12 @@
 """Discord UI views and modals. Requires discord.py (not imported by tests)."""
 from __future__ import annotations
 
-import io
+import io  # noqa: F401  (kept for optional export helpers)
 from typing import Any, Awaitable, Callable
 
 import discord
 
-from . import graphics, panels
+from . import panels
 from .analytics import METRICS, REGIONS
 from .render import RenderedCard, render_alerts_panel, render_scorecard
 
@@ -16,36 +16,12 @@ def embed_from_card(card: RenderedCard) -> discord.Embed:
 
 
 def card_kwargs(card: RenderedCard, *, edit: bool = False) -> dict[str, Any]:
-    """Build send/edit keyword arguments for a card, with a rendered image.
+    """Build send/edit keyword arguments for a card.
 
-    The embed text is drawn into a branded PNG (or animated GIF for live
-    matches). The message keeps a slim embed with the image attached. If image
-    rendering fails, the original text embed is sent unchanged.
+    Cards use native Discord embeds with real, selectable text. No image is
+    attached by default. `graphics.py` stays as an optional export helper only.
     """
-    if not card.embeds:
-        return {"embed": embed_from_card(card)}
-    try:
-        rendered = graphics.render_card_image(card.embeds[0])
-    except Exception:
-        rendered = None
-    if not rendered:
-        return {"embed": embed_from_card(card)}
-    data, filename, _animated = rendered
-    source = card.embeds[0]
-    slim: dict[str, Any] = {}
-    for key in ("title", "color", "footer", "timestamp"):
-        if source.get(key) is not None:
-            slim[key] = source[key]
-    if not slim.get("title"):
-        first_line = str(source.get("description") or "").split("\n")[0][:250]
-        if first_line:
-            slim["title"] = first_line
-    slim["image"] = {"url": f"attachment://{filename}"}
-    embed = discord.Embed.from_dict(slim)
-    file = discord.File(io.BytesIO(data), filename=filename)
-    if edit:
-        return {"embed": embed, "attachments": [file]}
-    return {"embed": embed, "files": [file]}
+    return {"embed": embed_from_card(card)}
 
 
 def _style(name: str) -> discord.ButtonStyle:

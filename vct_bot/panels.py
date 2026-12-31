@@ -72,18 +72,22 @@ def render_dashboard(data: dict[str, Any], *, refresh_seconds: int = 300) -> Ren
     results = data.get("results") or []
     events = data.get("events") or []
     delay = data.get("data_delay_minutes", 5)
+    last_update = parse_dt(data.get("last_update")) if data.get("last_update") else None
 
     parts: list[str] = []
     parts.append("🟢 **LIVE NOW**")
     if live:
-        for row in live[:4]:
+        for row in live[:3]:
             event = clean_event_name(row.get("event_name"), row.get("event_name"))
-            line = f"• **{row.get('team1_name')} {row.get('series1')} — {row.get('series2')} {row.get('team2_name')}** · {event}"
+            block = [
+                f"🔴 **LIVE · {event}**",
+                f"**{row.get('team1_name')} {row.get('series1')} — {row.get('series2')} {row.get('team2_name')}**",
+            ]
             if row.get("current_map"):
-                line += f" · Map {row.get('current_map')} ({row.get('current_map1')}-{row.get('current_map2')})"
+                block.append(f"Current map: **{row.get('current_map')}** · map score {row.get('current_map1')} — {row.get('current_map2')}")
             if row.get("stale"):
-                line += " · ⚠ data delayed"
-            parts.append(line)
+                block.append("⚠ Data delayed for this match.")
+            parts.append("\n".join(block))
     else:
         parts.append("No live VALORANT matches from GRID right now.")
 
@@ -103,21 +107,26 @@ def render_dashboard(data: dict[str, Any], *, refresh_seconds: int = 300) -> Ren
                 entries.append(group)
             else:
                 entries.append({"kind": "match", "event": event, "row": row})
-        for entry in entries[:7]:
+        for entry in entries[:5]:
             row = entry["row"]
             taxonomy = row.get("taxonomy") or "Other"
             if entry["kind"] == "group":
                 region = row.get("region") or "Unknown"
                 parts.append(
-                    f"• **{entry['event']}** · {entry['count']} scheduled match(es) · next {discord_time(row.get('scheduled_at'), 'R')}"
+                    f"🏆 **{entry['event']}**\n"
+                    f"{entry['count']} scheduled match(es) · next {discord_time(row.get('scheduled_at'), 'F')}"
                     + (f" · {region}" if region != "Unknown" else "")
                     + f" · {taxonomy}"
                 )
             else:
-                fmt = str(row.get("format_short") or row.get("format_name") or "Format TBD").upper()
+                fmt = str(row.get("format_short") or row.get("format_name") or "TBD").upper()
+                when = parse_dt(row.get("scheduled_at"))
+                date_line = when.strftime("%d %B %Y") if when else "Date TBD"
+                time_line = fmt_ist(when) if when else "Time TBD"
                 parts.append(
-                    f"• **{row.get('team1_name')} vs {row.get('team2_name')}** · {entry['event']} · "
-                    f"{discord_time(row.get('scheduled_at'), 'R')} · {fmt} · {taxonomy}"
+                    f"🏆 **{entry['event']}**\n"
+                    f"**{row.get('team1_name')} vs {row.get('team2_name')}**\n"
+                    f"📅 {date_line} · 🕒 {time_line} · 🎮 {fmt}"
                 )
     else:
         parts.append("No upcoming VALORANT matches in the current discovery window. Check **Upcoming Events** for the next tournaments.")
@@ -128,30 +137,46 @@ def render_dashboard(data: dict[str, Any], *, refresh_seconds: int = 300) -> Ren
             events,
             key=lambda e: (_type_rank(e.get("taxonomy")), str(e.get("start_date") or "9999"), str(e.get("name") or "")),
         )
-        for event in ordered_events[:6]:
-            dates = ""
-            if event.get("start_date"):
-                dates = str(event["start_date"])
-                if event.get("end_date") and str(event["end_date"]) != dates:
-                    dates += f" → {event['end_date']}"
-            line = f"• **{event.get('name')}**"
-            if dates:
-                line += f" · {dates}"
-            if event.get("region") and event.get("region") != "Unknown":
-                line += f" · {event.get('region')}"
-            line += f" · {event.get('taxonomy') or 'Other'}"
-            if event.get("status"):
-                line += f" · {event.get('status')}"
-            parts.append(line)
+        for event in ordered_events[:3]:
+            start = event.get("start_date") or "TBD"
+            end = event.get("end_date") or ""
+            dates = f"{start} → {end}" if end and end != start else str(start)
+            parts.append(
+                f"🏆 **{event.get('name')}**\n"
+                f"🌍 {event.get('region') or 'Unknown'} · 📅 {dates} · {event.get('taxonomy') or 'Other'}"
+                + (f" · {event.get('status')}" if event.get("status") else "")
+            )
     else:
         parts.append("No upcoming VALORANT events found.")
+
+    parts.append("\n⚪ **RECENT RESULTS**")
+    if results:
+        for row in results[:5]:
+            event = clean_event_name(row.get("event_name"), row.get("event_name"))
+            when = parse_dt(row.get("scheduled_at"))
+            date_text = when.strftime("%d %b") if when else ""
+            winner_id = str(row.get("winner_team_id") or "")
+            if winner_id and winner_id == str(row.get("team1_id") or ""):
+                winner = row.get("team1_name")
+            elif winner_id and winner_id == str(row.get("team2_id") or ""):
+                winner = row.get("team2_name")
+            else:
+                winner = ""
+            line = f"⚪ **{row.get('team1_name')} {row.get('series1')}–{row.get('series2')} {row.get('team2_name')}** · {event}"
+            if winner:
+                line += f"\n🏅 Winner: **{winner}**"
+            if date_text:
+                line += f" · {date_text}"
+            parts.append(line)
+    else:
+        parts.append("No completed matches stored yet.")
 
     me = data.get("me")
     if me:
         parts.append("\n⭐ **MY FOLLOWING**")
         favs = me.get("favorites") or []
         if favs:
-            names = [f"{f.get('kind')}: **{f.get('label') or f.get('key')}**" for f in favs[:6]]
+            names = [f"**{f.get('label') or f.get('key')}**" for f in favs[:6]]
             parts.append("• " + " · ".join(names))
             my_up = me.get("upcoming_favorites") or []
             if my_up:
@@ -165,38 +190,29 @@ def render_dashboard(data: dict[str, Any], *, refresh_seconds: int = 300) -> Ren
             if pick.get("predictions"):
                 parts.append(f"• Pick'em: {pick.get('points', 0)} pts · rank #{pick.get('rank', '—')}")
         else:
-            parts.append("No favourites yet. Follow teams, players, events, maps or regions with `/vct follow`.")
-    parts.append("\n⚪ **RECENT RESULTS**")
-    if results:
-        for row in results[:6]:
-            event = clean_event_name(row.get("event_name"), row.get("event_name"))
-            when = parse_dt(row.get("scheduled_at"))
-            date_text = when.strftime("%d %b") if when else ""
-            parts.append(
-                f"• **{row.get('team1_name')} {row.get('series1')}–{row.get('series2')} {row.get('team2_name')}** · {event}"
-                + f" · {row.get('taxonomy') or 'Other'}"
-                + (f" · {date_text}" if date_text else "")
-            )
-    else:
-        parts.append("No completed matches stored yet.")
+            parts.append("No favourites yet. Follow teams, players or events with `/vct follow`.")
 
-    description = "\n".join(parts)[:DISCORD_DESC_LIMIT]
-    updated = int(now.timestamp())
+    description = "\n\n".join(parts)[:DISCORD_DESC_LIMIT]
+    update_text = (
+        f"Last successful data update: {fmt_ist(last_update)}"
+        if last_update else "Last successful data update: not recorded yet"
+    )
     embed = {
         "color": DASHBOARD_COLOR,
         "title": "🏆 ARROWWEE'S VCT LIVE CENTRE",
         "description": description,
         "footer": {
             "text": (
-                f"Data: GRID Open Access · all VALORANT matches · about {delay} min delay · "
-                f"dashboard refresh every {max(1, refresh_seconds // 60)} min"
-            )
+                f"Powered by GRID Open Access · delay about {delay} min · refresh every {max(1, refresh_seconds // 60)} min · "
+                f"{update_text} · Timezone: Asia/Kolkata (IST)"
+            )[:2048]
         },
         "timestamp": now.isoformat(),
     }
     buttons = [
         ButtonSpec("🟢 Live", custom_id="vct:nav:live", style="danger"),
         ButtonSpec("🟡 Upcoming", custom_id="vct:nav:upcoming", style="primary"),
+        ButtonSpec("⚪ Results", custom_id="vct:nav:results", style="secondary"),
         ButtonSpec("🏆 Events", custom_id="vct:nav:events", style="secondary"),
         ButtonSpec("📈 Rankings", custom_id="vct:nav:rankings", style="secondary"),
         ButtonSpec("📊 Statistics", custom_id="vct:nav:stats", style="secondary"),
@@ -207,7 +223,6 @@ def render_dashboard(data: dict[str, Any], *, refresh_seconds: int = 300) -> Ren
         ButtonSpec("🛡 Teams", custom_id="vct:nav:teams", style="secondary"),
         ButtonSpec("🎯 Players", custom_id="vct:nav:players", style="secondary"),
         ButtonSpec("🔎 Search", custom_id="vct:nav:search", style="secondary"),
-        ButtonSpec("⚪ Results", custom_id="vct:nav:results", style="secondary"),
     ]
     card = RenderedCard(embeds=[embed], buttons=buttons)
     import hashlib

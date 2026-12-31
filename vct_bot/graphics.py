@@ -1,8 +1,9 @@
-"""Turn embed cards into branded PNG/GIF images (pure Pillow, no network, no files).
+"""Optional export helper: turn an embed dict into a PNG/GIF image.
 
-Every panel, match card, scorecard, dashboard and report can be drawn as a
-styled image instead of plain text. Rendering is best-effort: when Pillow is
-missing or drawing fails, callers fall back to the normal text embed.
+Since the Phase 7 UI redesign the live bot UI is text-first and native Discord
+embeds. Nothing in the bot calls this module by default. It stays as an
+optional export tool for shareable report graphics (pure Pillow, no network,
+no files). The explicit optional dependency is listed in requirements.txt.
 """
 from __future__ import annotations
 

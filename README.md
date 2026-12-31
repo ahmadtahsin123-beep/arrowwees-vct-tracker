@@ -9,23 +9,29 @@ Challengers, Game Changers and others), 15-minute reminders to self-selected
 alert roles, persistent match cards edited in place, historical results, and a
 verified official-stream list.
 
-## Image cards
+## UI presentation — text first, images selective
 
-Every bot card is rendered as a branded image by `vct_bot/graphics.py` (Pillow):
+The bot uses native Discord embeds and Components V2 text for all data. It does
+not turn cards into images.
 
-- Cards, panels, dashboards, scorecards, reports and reminders become 1200px
-  PNG images with a dark gradient, accent glow, styled text, field panels and
-  footer.
-- Live match cards become an animated GIF (pulsing border + LIVE pill).
-- The message keeps a slim embed with the image; buttons, selects and all
-  interactions work as before. If image rendering fails, the original text
-  embed is sent.
-- `/vct home` also shows the dashboard image in its Components V2 layout.
-- `Pillow>=10,<14` is required (`requirements.txt`).
+- Dashboard (`/vct home` and the persistent channel dashboard), live cards,
+  upcoming cards, results, scorecards, stats, events, reports, reminders,
+  alerts and admin panels are native embeds with real selectable text.
+- Images are used only for identity: team logo thumbnails from GRID
+  `logoUrl` on team panels and match cards. GRID Open Access has no player
+  photos or event posters, so those profiles stay text.
+- Live cards use a plain `🟢 LIVE NOW` indicator and red accent. No animated
+  GIFs by default.
+- `vct_bot/graphics.py` stays as an optional export helper (Pillow) for
+  shareable report graphics. Nothing in the bot calls it.
+- Docs: `ui_redesign.md`, `discord_embed_design.md`, `dashboard_layout.md`,
+  `match_card_layout.md`, `player_profile_layout.md`, `team_profile_layout.md`,
+  `graphics_module_audit.md`, `image_asset_policy.md`, `mobile_ui_testing.md`,
+  `production_ui_test_report.md`.
 
 ## Phase 6 — product features
 
-- **Components V2 dashboard:** `/vct home` opens an ephemeral dashboard built with discord.py 2.7.1 `LayoutView`/`Container`/`TextDisplay`/`Separator`/`ActionRow` (Live, Upcoming, My Following, Latest Results, Upcoming Events + action buttons). Persistent channel dashboard still uses embeds so old messages stay editable.
+- **Components V2 dashboard:** `/vct home` opens an ephemeral text dashboard built with discord.py 2.7.1 `LayoutView`/`Container`/`TextDisplay`/`Separator`/`ActionRow` (Live Now, Upcoming Matches, Upcoming Events, Recent Results, My Following + action buttons). Persistent channel dashboard still uses embeds so old messages stay editable.
 - **Team intelligence:** monthly form timeline, streak, best/weakest maps, `/vct h2h`, team report.
 - **Player intelligence:** **ARROWWEE'S PLAYER FORM** (last 10 matches) and **Consistency Index** (last 50 maps) on the Performance tab, plus player report.
 - **`/vct meta`** agent pick rates, pick win rates, K/D, ADR and top 5-agent team compositions with sample thresholds.

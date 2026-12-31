@@ -297,22 +297,9 @@ class VCTBot(discord.Client):
         data = await self.platform.dashboard_data()
         data["now"] = utc_now()
         data["me"] = product_service.me_data(self.db, str(interaction.user.id), getattr(interaction.user, "display_name", ""))
-        image_url = None
-        files: list[discord.File] = []
-        try:
-            import io
-            from . import graphics
-            home_card = panels.render_dashboard(data, refresh_seconds=self._dashboard_interval())
-            rendered = graphics.render_card_image(home_card.embeds[0]) if home_card.embeds else None
-            if rendered:
-                data_bytes, filename, _animated = rendered
-                files = [discord.File(io.BytesIO(data_bytes), filename=filename)]
-                image_url = f"attachment://{filename}"
-        except Exception:
-            logger.exception("Home dashboard image render failed; using text dashboard")
-        view = build_dashboard_v2(self, data, refresh_seconds=self._dashboard_interval(), image_url=image_url)
+        view = build_dashboard_v2(self, data, refresh_seconds=self._dashboard_interval())
         product_store.log_event(self.db, "home_view", "v2")
-        await interaction.followup.send(view=view, files=files, ephemeral=True)
+        await interaction.followup.send(view=view, ephemeral=True)
 
     async def _deliver(
         self,
