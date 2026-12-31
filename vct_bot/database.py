@@ -913,7 +913,7 @@ class Database:
             SELECT m.*, s.state AS ingest_state, s.attempts AS ingest_attempts, s.next_retry_at
             FROM series_ingest s JOIN matches m ON m.id = s.series_id
             WHERE s.state IN ({marks})
-              AND (s.state != 'FAILED' OR s.next_retry_at IS NULL OR s.next_retry_at <= ?)
+              AND (s.next_retry_at IS NULL OR s.next_retry_at <= ?)
             ORDER BY m.scheduled_at DESC LIMIT ?
             """,
             (*states, iso(now), limit),

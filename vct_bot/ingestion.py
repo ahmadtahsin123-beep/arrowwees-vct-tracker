@@ -36,9 +36,16 @@ logger = logging.getLogger(__name__)
 
 # Retry delays for FAILED series (seconds): 1h, 6h, 24h, then 72h.
 RETRY_DELAYS = (3600, 6 * 3600, 24 * 3600, 72 * 3600)
-DEFAULT_FETCH_BUDGET = 300
-DEFAULT_TIME_BUDGET = 140.0
+DEFAULT_FETCH_BUDGET = 450
+DEFAULT_TIME_BUDGET = 240.0
 DEFAULT_DISCOVER_PAGES = 4
+# Transient GRID errors (rate limits, timeouts, 5xx) must not burn a series'
+# retry attempts: put the series back in the queue with a short delay.
+TRANSIENT_RETRY_SECONDS = 600
+TRANSIENT_MARKERS = (
+    "rate limit", "429", "connection error", "timeout", "timed out",
+    "server error", "http 5", "temporarily", "try again",
+)
 
 
 def _month_start(dt: datetime) -> datetime:
@@ -190,16 +197,31 @@ class HistoryBackfill:
             raise
         except Exception as exc:
             message = f"{type(exc).__name__}: {exc}"
+            lowered = message.lower()
+            if any(marker in lowered for marker in TRANSIENT_MARKERS):
+                # Rate limit / network / server error: requeue soon without
+                # using up attempts, so hundreds of series do not get stuck
+                # on a long FAILED backoff.
+                self.db.upsert_series_ingest(
+                    series_id, "DISCOVERED", error=message,
+                    next_retry_at=now + timedelta(seconds=TRANSIENT_RETRY_SECONDS),
+                )
+                return "RETRY"
             attempts = int(row.get("ingest_attempts") or 0) + 1
             delay = RETRY_DELAYS[min(attempts - 1, len(RETRY_DELAYS) - 1)]
+            if attempts >= len(RETRY_DELAYS):
+                # GRID gave no usable state after every retry. Keep it out of
+                # the pending count so the queue can finish.
+                self.db.upsert_series_ingest(
+                    series_id, "UNSUPPORTED",
+                    error=f"GRID state unavailable after {attempts} tries: {message}"[:400],
+                    increment_attempts=True,
+                )
+                return "UNSUPPORTED"
             self.db.upsert_series_ingest(
                 series_id, "FAILED", error=message,
                 next_retry_at=now + timedelta(seconds=delay), increment_attempts=True,
             )
-            if "only available from version" in message.lower():
-                # All query variants failed; keep it failed with backoff so a
-                # future code update can retry it.
-                pass
             return "FAILED"
 
         version = state.data_version
@@ -246,7 +268,7 @@ class HistoryBackfill:
 
     async def _fetch(self, now: datetime, *, budget: int, time_budget: float) -> dict[str, int]:
         started = time.monotonic()
-        result = {"tried": 0, "validated": 0, "failed": 0, "unsupported": 0}
+        result = {"tried": 0, "validated": 0, "failed": 0, "unsupported": 0, "requeued": 0}
         candidates = self.db.list_ingest_candidates(now=now, limit=budget)
         for row in candidates:
             if time.monotonic() - started >= time_budget:
@@ -266,6 +288,8 @@ class HistoryBackfill:
                 result["validated"] += 1
             elif outcome == "UNSUPPORTED":
                 result["unsupported"] += 1
+            elif outcome == "RETRY":
+                result["requeued"] += 1
             else:
                 result["failed"] += 1
             if result["tried"] % 25 == 0:
@@ -288,7 +312,7 @@ class HistoryBackfill:
         summary: dict[str, Any] = {
             "ok": False, "paused": self.paused, "pages": 0, "found": 0,
             "tried": 0, "validated": 0, "failed": 0, "unsupported": 0,
-            "note": None, "error": None,
+            "requeued": 0, "note": None, "error": None,
         }
         if self.grid is None:
             summary["error"] = "GRID_API_KEY is not configured"
@@ -313,12 +337,14 @@ class HistoryBackfill:
                 summary["note"] = (
                     f"discover {p['id']} page={int(p.get('pages') or 0) + 1} found={p.get('discovered') or 0}; "
                     f"fetch tried={fetched['tried']} validated={fetched['validated']} "
-                    f"failed={fetched['failed']} unsupported={fetched['unsupported']}"
+                    f"failed={fetched['failed']} unsupported={fetched['unsupported']} "
+                    f"requeued={fetched['requeued']}"
                 )
             else:
                 summary["note"] = (
                     f"discovery done; fetch tried={fetched['tried']} validated={fetched['validated']} "
-                    f"failed={fetched['failed']} unsupported={fetched['unsupported']}"
+                    f"failed={fetched['failed']} unsupported={fetched['unsupported']} "
+                    f"requeued={fetched['requeued']}"
                 )
         except GridAuthError as exc:
             summary["error"] = str(exc)
@@ -363,8 +389,12 @@ class HistoryBackfill:
         total = done + failed + unsupported + queued
         partitions = self.db.list_partitions()
         discovery_done = bool(partitions) and all(p["status"] == "DISCOVERED" for p in partitions)
-        complete = (discovery_done or not partitions) and queued == 0
+        # complete = discovery finished and nothing is waiting for a state fetch.
+        complete = (discovery_done or not partitions) and queued == 0 and failed == 0
         coverage_pct = round((done / total) * 100, 1) if total else 0.0
+        # Processed = stored or tried with no usable GRID state (final).
+        processed = done + unsupported
+        processed_pct = round((processed / total) * 100, 1) if total else 0.0
         period = self.db._fetchone(
             "SELECT MIN(scheduled_at) AS first, MAX(scheduled_at) AS last FROM matches WHERE status='finished'"
         ) or {}
@@ -383,6 +413,8 @@ class HistoryBackfill:
             "unsupported": unsupported,
             "queued": queued,
             "coverage_percent": coverage_pct,
+            "processed": int(processed),
+            "processed_percent": processed_pct,
             "complete": complete,
             "discovery_done": discovery_done,
             "partitions_total": len(partitions),
@@ -439,13 +471,15 @@ class HistoryBackfill:
             )["n"]
             discovered = int(r["discovered"] or 0)
             fetched = int(r["fetched"] or 0)
+            unsupported = int(r["unsupported"] or 0)
             out.append({
                 "year": year, "discovered": discovered, "fetched": fetched,
-                "failed": int(r["failed"] or 0), "unsupported": int(r["unsupported"] or 0),
+                "failed": int(r["failed"] or 0), "unsupported": unsupported,
                 "queued": int(r["queued"] or 0), "maps": int(maps or 0),
                 "appearances": int(apps or 0), "teams": int(teams or 0),
                 "tournaments": int(tournaments or 0), "regions": int(regions or 0),
                 "coverage": round(fetched / discovered * 100, 1) if discovered else 0.0,
+                "processed": round((fetched + unsupported) / discovered * 100, 1) if discovered else 0.0,
             })
         return out
 

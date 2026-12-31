@@ -56,7 +56,7 @@ Saving env vars restarts the bot automatically.
 ## Phase 5 (2026-12-31)
 
 - Historical backfill runs inside the normal bot task on the free plan:
-  ≤4 Central pages and ≤300 Series State series / 140 s per 15-minute cycle.
+  ≤4 Central pages and ≤450 Series State series / 240 s per 15-minute cycle.
   No trial-only resources, no Terminal, no paid database.
 - Daily SQLite backups are written to `backups/` (gzip, newest 3).
 - `/vct admin backfill status` reports progress, queue and DB size in

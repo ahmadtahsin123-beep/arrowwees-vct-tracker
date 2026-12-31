@@ -57,7 +57,7 @@ verify Series State success via backfill (see real_api_test_results.md).
    (idempotent `ALTER TABLE`/`CREATE TABLE`) and keeps existing data.
 3. Check Discord: `/vct status` should include a `backfill` section;
    `/vct admin backfill status` should show partitions and pending count.
-4. Backfill runs by itself (≤300 series / 140 s per 15-min cycle). Use
+4. Backfill runs by itself (≤450 series / 240 s per 15-min cycle). Use
    `/vct admin pause|resume|retry` if needed; state survives restarts.
 5. Optional env: `VCT_HISTORY_START=2022-05-01` (default in code).
 6. Verify `/vct player aspas`, `/vct team FUT` grow as coverage increases;

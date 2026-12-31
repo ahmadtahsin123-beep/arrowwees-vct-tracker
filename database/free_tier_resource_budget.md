@@ -20,7 +20,7 @@ deploys, no upgrade.
 3. Reminders (`poll` checks every 60 s).
 4. Live match updates (only `live_feed=1` majors).
 5. Incremental discovery/backfill of recent window (80 past-due per cycle).
-6. Historical backfill (≤300 series / 140 s per 15-min cycle).
+6. Historical backfill (≤450 series / 240 s per 15-min cycle).
 
 History budget is only a portion of the 15-minute cycle and awaits network
 I/O between writes; commands and polling interleave during awaits.

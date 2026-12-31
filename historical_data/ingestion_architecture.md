@@ -23,7 +23,10 @@ Code: `vct_bot/ingestion.py` (`HistoryBackfill`), `vct_bot/grid_client.py`,
 2. Partitions are processed oldest first, so `history_cursor` always means
    "loaded back to this date".
 3. Each `run_cycle()` runs a discovery budget (default 4 Central pages,
-   ~50 series per page) and a fetch budget (default 300 series / 140 s).
+   ~50 series per page) and a fetch budget (default 450 series / 240 s).
+   Transient GRID errors (429, rate limit, timeout, 5xx) requeue the series
+   after 10 minutes without using retry attempts; permanent errors become
+   UNSUPPORTED after 4 attempts.
 4. Each partition stores `cursor` (`endCursor`), `pages`, `discovered`,
    `totalCount`, `status` (`PENDING` / `DISCOVERED`).
 5. If a cursor is rejected (expired/invalid), the partition restarts from

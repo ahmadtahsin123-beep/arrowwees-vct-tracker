@@ -18,4 +18,4 @@ Limits: 256 MB RAM, 3 GB disk, 24/7, 1 GB/day traffic, 3-day logs. Temporary tri
 - No images stored, no new libraries, no extra processes.
 
 ## Priority
-Commands/profile views > reminders/live poll > followed notifications/digest > historical backfill (unchanged 300 series / 140 s per 15-min cycle).
+Commands/profile views > reminders/live poll > followed notifications/digest > historical backfill (unchanged 450 series / 240 s per 15-min cycle).

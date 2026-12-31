@@ -1,5 +1,15 @@
 # Changelog — ArrowWee's VCT Tracker
 
+## 2027-01-01 — Historical backfill finishes and reports progress honestly
+
+- **Coverage was stuck below 100%:** `Series State coverage` divided stored series by all discovered series, including series GRID has no state for. New `processed_percent` counts stored + GRID-unavailable series. `complete` now means discovery is done and no series is queued or waiting for retry.
+- **Profile coverage note:** shows `Series State coverage %`, `All series processed %`, queued/retry counts while work remains, and a clear note when the only gap is GRID-unavailable series.
+- **Rate limits no longer block series:** HTTP 429, GraphQL rate limit, timeouts, connection and 5xx errors put the series back as DISCOVERED with a 10-minute delay and do not use retry attempts. `list_ingest_candidates()` now respects `next_retry_at` for every state.
+- **Permanent failures:** after 4 failed attempts (1h/6h/24h/72h) a series becomes UNSUPPORTED, so the queue can finish. No busy loop.
+- **Faster catch-up:** fetch budget 450 series / 240 s per cycle (was 300 / 140 s), within GRID Open Access limits.
+- **Fixed `/backfill status` and `/backfill coverage` "application did not respond":** both handlers now defer the reply before running DB queries.
+- **Tests:** added `tests/test_backfill_completion.py`.
+
 ## 2027-01-01 — Phase 7: text-first UI redesign
 
 - **Native embeds are the default again:** `views.card_kwargs()` now always returns `{"embed": ...}` with the original text embed. It no longer renders PNG/GIF attachments. All panels, match cards, scorecards, reports, reminders, alerts, Pick'em, MVP and admin panels return to native Discord text automatically. Buttons, selects, modals and custom IDs are unchanged.

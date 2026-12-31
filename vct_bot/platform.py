@@ -198,17 +198,25 @@ class PlatformService:
         end = c.get("period_end") or "—"
         last = c.get("last_sync")
         last_txt = str(last)[:16].replace("T", " ") if last else "not yet"
-        title = "CAREER DATA COVERAGE" if c.get("complete") and c.get("done") else "HISTORICAL DATA COVERAGE (INCOMPLETE)"
+        complete = bool(c.get("complete"))
+        title = "CAREER DATA COVERAGE" if complete and c.get("done") else "HISTORICAL DATA COVERAGE (INCOMPLETE)"
         base = (
             f"**{title}** — GRID VALORANT HISTORY\n"
             f"Period: {start} → {end} · Matches: {c['matches']} · Maps: {c['maps']} · "
             f"Player appearances: {c['player_appearances']} · Series State coverage: {c['coverage_percent']}% · "
+            f"All series processed: {c.get('processed_percent', c['coverage_percent'])}% · "
             f"Last synchronized: {last_txt} UTC"
         )
-        if not c.get("complete"):
-            base += f"\nHistorical data currently incomplete — {c['coverage_percent']}% of discovered match states processed."
-        elif c.get("unsupported") or c.get("failed"):
-            base += f"\nGRID Open Access has no usable state for {c.get('unsupported', 0)} series; {c.get('failed', 0)} failed."
+        if not complete:
+            base += (
+                f"\nHistorical data currently incomplete — {c['coverage_percent']}% stored; "
+                f"{c.get('queued', 0)} queued, {c.get('failed', 0)} to retry."
+            )
+        elif c.get("unsupported"):
+            base += (
+                f"\nEvery discovered series is processed. GRID Open Access has no usable "
+                f"series state for {c['unsupported']} series, so their maps and player rows are not in the totals."
+            )
         return base
 
     async def get_roster(self, team_id: str | None) -> dict[str, Any]:

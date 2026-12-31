@@ -1257,20 +1257,21 @@ class VCTBot(discord.Client):
         async def backfill_status(interaction: discord.Interaction):
             if not await require_admin(interaction):
                 return
+            await interaction.response.defer(ephemeral=True)
             st = self.service.backfill.status()
             db_kb = round(int(st.get("db_bytes") or 0) / 1024, 1)
             lines = [
                 f"**State:** {'paused' if st.get('paused') else 'running'} · discovery partitions {st['partitions_done']}/{st['partitions_total']}",
                 f"**Current partition:** {st.get('current_partition') or 'none'} · oldest loaded period: {(self.db.get_setting('history_cursor') or 'unknown')[:10]}",
                 f"**Discovered series:** {st['total']} · validated/stored: {st['done']} · queued: {st['queued']} · failed: {st['failed']} · unsupported: {st['unsupported']}",
-                f"**Series State coverage:** {st['coverage_percent']}% · complete: {'yes' if st['complete'] else 'no'}",
+                f"**Series State coverage:** {st['coverage_percent']}% · all series processed: {st.get('processed_percent', st['coverage_percent'])}% · complete: {'yes' if st['complete'] else 'no'}",
                 f"**Period:** {st.get('period_start') or '—'} → {st.get('period_end') or '—'} · matches {st['matches']} · maps {st['maps']} · player appearances {st['player_appearances']}",
                 f"**Estimated cycles remaining:** {st['estimated_cycles_remaining']} (each discovery cycle is ~15 min)",
                 f"**Rate limits:** Central {st['rate_limits']['central_per_minute']}/min · Series State {st['rate_limits']['series_state_per_minute']}/min · 6/min per series",
                 f"**SQLite size:** {db_kb} KB · last sync: {str(st.get('last_sync') or 'never')[:16]}",
             ]
             embed = discord.Embed(title="🗂 HISTORICAL BACKFILL STATUS", description="\n".join(lines), color=0x6366F1)
-            await interaction.response.send_message(embed=embed, ephemeral=True)
+            await interaction.followup.send(embed=embed, ephemeral=True)
 
         @backfill.command(name="start", description="Start or resume the historical backfill")
         async def backfill_start(interaction: discord.Interaction):
@@ -1305,6 +1306,7 @@ class VCTBot(discord.Client):
         async def backfill_coverage(interaction: discord.Interaction):
             if not await require_admin(interaction):
                 return
+            await interaction.response.defer(ephemeral=True)
             summary = self.service.backfill.coverage_summary()
             rows = self.service.backfill.coverage_by_year()
             quality = self.service.backfill.quality_report()
@@ -1325,7 +1327,7 @@ class VCTBot(discord.Client):
                     f"map score anomalies {info.get('game_winner_fewer_points', 0) + info.get('game_winner_tied_score', 0)}"
                 )
             lines = [
-                f"**Overall Series State coverage:** {summary['coverage_percent']}% · complete: {'yes' if summary['complete'] else 'no'}",
+                f"**Overall Series State coverage:** {summary['coverage_percent']}% · all series processed: {summary.get('processed_percent', summary['coverage_percent'])}% · complete: {'yes' if summary['complete'] else 'no'}",
                 f"**Discovered:** {summary['total']} · stored/validated: {summary['done']} · queued: {summary['queued']} · failed: {summary['failed']} · unsupported: {summary['unsupported']}",
             ]
             if q_line:
@@ -1343,7 +1345,7 @@ class VCTBot(discord.Client):
             lines.append("\nCoverage = validated series / discovered series. Unsupported = GRID Open Access has no usable Series State.")
             text = "\n".join(lines)
             embed = discord.Embed(title="📊 HISTORICAL DATA COVERAGE", description=text[:4000], color=0x6366F1)
-            await interaction.response.send_message(embed=embed, ephemeral=True)
+            await interaction.followup.send(embed=embed, ephemeral=True)
 
         @admin.command(name="sync", description="Run official VCT schedule discovery now")
         async def sync_cmd(interaction: discord.Interaction):
