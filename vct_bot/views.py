@@ -1,17 +1,51 @@
 """Discord UI views and modals. Requires discord.py (not imported by tests)."""
 from __future__ import annotations
 
+import io
 from typing import Any, Awaitable, Callable
 
 import discord
 
-from . import panels
+from . import graphics, panels
 from .analytics import METRICS, REGIONS
 from .render import RenderedCard, render_alerts_panel, render_scorecard
 
 
 def embed_from_card(card: RenderedCard) -> discord.Embed:
     return discord.Embed.from_dict(card.embeds[0]) if card.embeds else discord.Embed()
+
+
+def card_kwargs(card: RenderedCard, *, edit: bool = False) -> dict[str, Any]:
+    """Build send/edit keyword arguments for a card, with a rendered image.
+
+    The embed text is drawn into a branded PNG (or animated GIF for live
+    matches). The message keeps a slim embed with the image attached. If image
+    rendering fails, the original text embed is sent unchanged.
+    """
+    if not card.embeds:
+        return {"embed": embed_from_card(card)}
+    try:
+        rendered = graphics.render_card_image(card.embeds[0])
+    except Exception:
+        rendered = None
+    if not rendered:
+        return {"embed": embed_from_card(card)}
+    data, filename, _animated = rendered
+    source = card.embeds[0]
+    slim: dict[str, Any] = {}
+    for key in ("title", "color", "footer", "timestamp"):
+        if source.get(key) is not None:
+            slim[key] = source[key]
+    if not slim.get("title"):
+        first_line = str(source.get("description") or "").split("\n")[0][:250]
+        if first_line:
+            slim["title"] = first_line
+    slim["image"] = {"url": f"attachment://{filename}"}
+    embed = discord.Embed.from_dict(slim)
+    file = discord.File(io.BytesIO(data), filename=filename)
+    if edit:
+        return {"embed": embed, "attachments": [file]}
+    return {"embed": embed, "files": [file]}
 
 
 def _style(name: str) -> discord.ButtonStyle:
@@ -199,7 +233,7 @@ class ScorecardView(discord.ui.View):
         self.match = fresh
         card = render_scorecard(fresh, game_number=game_number, page=page)
         self._build(card)
-        await interaction.response.edit_message(embed=embed_from_card(card), view=self)
+        await interaction.response.edit_message(**card_kwargs(card, edit=True), view=self)
 
 
 # ---------------------------------------------------------------------------
@@ -220,7 +254,7 @@ class SearchModal(discord.ui.Modal, title="Search ArrowWee's VCT"):
         await interaction.response.defer(ephemeral=True)
         results = await self.bot.platform.search(str(self.query.value).strip())
         card = panels.render_search_panel(results)
-        await interaction.followup.send(embed=embed_from_card(card), view=ComponentView(self.bot, card), ephemeral=True)
+        await interaction.followup.send(**card_kwargs(card), view=ComponentView(self.bot, card), ephemeral=True)
 
 
 class TextPromptModal(discord.ui.Modal):
@@ -284,11 +318,11 @@ class TeamView(discord.ui.View):
                 self.roster = await self.bot.platform.get_roster(self.profile.get("id"))
                 self.page = "roster"
                 self._build()
-                await interaction.edit_original_response(embed=embed_from_card(self.card), view=self)
+                await interaction.edit_original_response(**card_kwargs(self.card, edit=True), view=self)
                 return
             self.page = page
             self._build()
-            await interaction.response.edit_message(embed=embed_from_card(self.card), view=self)
+            await interaction.response.edit_message(**card_kwargs(self.card, edit=True), view=self)
         return callback
 
     async def _follow_cb(self, interaction: discord.Interaction) -> None:
@@ -297,7 +331,7 @@ class TeamView(discord.ui.View):
             self.user_id, "team", favorite_key(self.profile), str(self.profile.get("name") or "")
         )
         self._build()
-        await interaction.response.edit_message(embed=embed_from_card(self.card), view=self)
+        await interaction.response.edit_message(**card_kwargs(self.card, edit=True), view=self)
         await interaction.followup.send(
             f"{'✅ Following' if following else '➖ Unfollowed'} **{self.profile.get('name')}**. Your favorites are in `/vct favorites`.",
             ephemeral=True,
@@ -309,7 +343,7 @@ class TeamView(discord.ui.View):
             from . import analytics
             compare_data = analytics.compare_teams(self.bot.db, self.profile.get("name") or "", opponent)
             card = panels.render_compare_teams_panel(compare_data)
-            await submit_interaction.followup.send(embed=embed_from_card(card), view=ComponentView(self.bot, card), ephemeral=True)
+            await submit_interaction.followup.send(**card_kwargs(card), view=ComponentView(self.bot, card), ephemeral=True)
 
         await interaction.response.send_modal(
             TextPromptModal("Compare teams", "Opponent team name", "For example Team Vitality", handler)
@@ -355,7 +389,7 @@ class PlayerView(discord.ui.View):
             self.user_id = str(interaction.user.id)
             self.page = page
             self._build()
-            await interaction.response.edit_message(embed=embed_from_card(self.card), view=self)
+            await interaction.response.edit_message(**card_kwargs(self.card, edit=True), view=self)
         return callback
 
     async def _follow_cb(self, interaction: discord.Interaction) -> None:
@@ -364,7 +398,7 @@ class PlayerView(discord.ui.View):
             self.user_id, "player", favorite_key(self.profile), str(self.profile.get("name") or "")
         )
         self._build()
-        await interaction.response.edit_message(embed=embed_from_card(self.card), view=self)
+        await interaction.response.edit_message(**card_kwargs(self.card, edit=True), view=self)
         await interaction.followup.send(
             f"{'✅ Following' if following else '➖ Unfollowed'} **{self.profile.get('name')}**. Your favorites are in `/vct favorites`.",
             ephemeral=True,
@@ -376,7 +410,7 @@ class PlayerView(discord.ui.View):
             from . import analytics
             compare_data = analytics.compare_players(self.bot.db, self.profile.get("name") or "", opponent)
             card = panels.render_compare_players_panel(compare_data)
-            await submit_interaction.followup.send(embed=embed_from_card(card), view=ComponentView(self.bot, card), ephemeral=True)
+            await submit_interaction.followup.send(**card_kwargs(card), view=ComponentView(self.bot, card), ephemeral=True)
 
         await interaction.response.send_modal(
             TextPromptModal("Compare players", "Opponent player nickname", "For example Jamppi", handler)
@@ -415,7 +449,7 @@ class EventView(discord.ui.View):
         async def callback(interaction: discord.Interaction) -> None:
             self.page = page
             self._build()
-            await interaction.response.edit_message(embed=embed_from_card(self.card), view=self)
+            await interaction.response.edit_message(**card_kwargs(self.card, edit=True), view=self)
         return callback
 
 
@@ -492,7 +526,7 @@ class StatsView(discord.ui.View):
                 else:
                     self.filters[key] = value
             self._build()
-            await interaction.response.edit_message(embed=embed_from_card(self.card), view=self)
+            await interaction.response.edit_message(**card_kwargs(self.card, edit=True), view=self)
 
         select.callback = callback  # type: ignore[method-assign]
         return select

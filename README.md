@@ -9,6 +9,20 @@ Challengers, Game Changers and others), 15-minute reminders to self-selected
 alert roles, persistent match cards edited in place, historical results, and a
 verified official-stream list.
 
+## Image cards
+
+Every bot card is rendered as a branded image by `vct_bot/graphics.py` (Pillow):
+
+- Cards, panels, dashboards, scorecards, reports and reminders become 1200px
+  PNG images with a dark gradient, accent glow, styled text, field panels and
+  footer.
+- Live match cards become an animated GIF (pulsing border + LIVE pill).
+- The message keeps a slim embed with the image; buttons, selects and all
+  interactions work as before. If image rendering fails, the original text
+  embed is sent.
+- `/vct home` also shows the dashboard image in its Components V2 layout.
+- `Pillow>=10,<14` is required (`requirements.txt`).
+
 ## Phase 6 — product features
 
 - **Components V2 dashboard:** `/vct home` opens an ephemeral dashboard built with discord.py 2.7.1 `LayoutView`/`Container`/`TextDisplay`/`Separator`/`ActionRow` (Live, Upcoming, My Following, Latest Results, Upcoming Events + action buttons). Persistent channel dashboard still uses embeds so old messages stay editable.
@@ -82,9 +96,10 @@ schema, benchmarks, coverage audit and metric definitions.
 - **Statistics explorer:** `/vct stats` with metric, region, map, agent and
   period filters and a minimum sample size.
 - **Compare:** `/vct compare` for teams or players.
-- **Search and favorites:** `/vct search`, follow teams/players, `/vct favorites`.
-- **Alerts:** existing role panel plus `/vct alerts`; admin `health`,
-  `configure` and `cache` commands.
+- **Search and favorites:** `/vct search`, follow teams/players, favourites in
+  `/vct me` and the dashboard button.
+- **Alerts:** alerts role panel (`/vct admin setup-alerts`, `alerts` button on
+  the dashboard); admin `health`, `configure` and `cache` commands.
 - **Cache:** bounded SQLite cache (max 300 entries, TTL) and cached GRID
   profiles for on-demand panels.
 
@@ -98,7 +113,6 @@ Member commands (`/vct ...`):
 | `live` | Live VALORANT matches |
 | `upcoming` | Next upcoming VALORANT matches |
 | `results [team] [event] [region] [days] [stage]` | Completed results archive (all tiers, filterable) |
-| `schedule` | Upcoming fixtures |
 | `events` | Upcoming VALORANT events (grouped by type and region) |
 | `match <id-or-text> [date]` | Interactive scorecard by GRID ID, or search by team/event/date |
 | `team <team> [period] [event]` | Team profile with historical filters (autocomplete) |
@@ -107,8 +121,6 @@ Member commands (`/vct ...`):
 | `rankings [region]` | Power rankings |
 | `stats` | Statistics explorer |
 | `compare` | Team or player comparison |
-| `favorites` | Followed teams/players |
-| `alerts` | Alert role picker |
 | `search <query>` | Search stored and cached GRID entries |
 | `status` | GRID connection and store status |
 | `meta [region] [map_name] [event] [days]` | Agent meta: pick rates, win rates, compositions |
@@ -120,6 +132,10 @@ Member commands (`/vct ...`):
 | `me` | Personal VCT home, notification prefs, delete data |
 | `follow <kind> <name>` / `unfollow <kind> [name]` | Follow teams, players, events, regions, maps |
 | `mvp <match_id>` | Community MVP vote for a finished match |
+
+Discord limits a command group to 25 children, so `/vct` has 24 member commands
+plus the `admin` group. Schedule, favourites and alerts are reached through
+`/vct upcoming`, `/vct me`, the dashboard buttons and `/vct admin setup-alerts`.
 
 Admin commands (`/vct admin ...`, Manage Server): `configure`, `cache`,
 `health`, `status`, `alerts`, `set-channel`, `set-alerts-role`,

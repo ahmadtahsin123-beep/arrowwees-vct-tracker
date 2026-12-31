@@ -7,7 +7,7 @@ import discord
 
 from . import panels, product_panels, product_service, product_store
 from .models import parse_dt, utc_now
-from .views import embed_from_card
+from .views import card_kwargs, embed_from_card
 
 
 def _style(name: str) -> discord.ButtonStyle:
@@ -147,7 +147,7 @@ class PickemView(_OwnedView):
             return
         self.match_id = str(values[0]); self.page = "match"; self.score = None; self.message = ""
         self._build()
-        await interaction.response.edit_message(embed=embed_from_card(self.card), view=self)
+        await interaction.response.edit_message(**card_kwargs(self.card, edit=True), view=self)
 
     def _team_cb(self, side: str):
         async def callback(interaction: discord.Interaction) -> None:
@@ -162,7 +162,7 @@ class PickemView(_OwnedView):
             self.message = ("✅ " if ok else "⚠️ ") + msg
             product_store.log_event(self.bot.db, "pickem_predict", str(self.match_id))
             self._build()
-            await interaction.response.edit_message(embed=embed_from_card(self.card), view=self)
+            await interaction.response.edit_message(**card_kwargs(self.card, edit=True), view=self)
         return callback
 
     async def _score_cb(self, interaction: discord.Interaction) -> None:
@@ -171,14 +171,14 @@ class PickemView(_OwnedView):
         values = interaction.data.get("values") if interaction.data else []
         self.score = None if (not values or values[0] == "-") else str(values[0])
         self._build()
-        await interaction.response.edit_message(embed=embed_from_card(self.card), view=self)
+        await interaction.response.edit_message(**card_kwargs(self.card, edit=True), view=self)
 
     def _home_cb(self):
         async def callback(interaction: discord.Interaction) -> None:
             if not await self._check_owner(interaction):
                 return
             self.page = "home"; self.message = ""; self._build()
-            await interaction.response.edit_message(embed=embed_from_card(self.card), view=self)
+            await interaction.response.edit_message(**card_kwargs(self.card, edit=True), view=self)
         return callback
 
     def _page_cb(self, page: str):
@@ -186,7 +186,7 @@ class PickemView(_OwnedView):
             if not await self._check_owner(interaction):
                 return
             self.page = page; self.message = ""; self._build()
-            await interaction.response.edit_message(embed=embed_from_card(self.card), view=self)
+            await interaction.response.edit_message(**card_kwargs(self.card, edit=True), view=self)
         return callback
 
 
@@ -228,7 +228,7 @@ class MeView(_OwnedView):
             updated = product_store.set_prefs(self.bot.db, self.owner_id, **{field: 0 if current.get(field) else 1})
             self.message = f"🔔 {label}: {'ON' if updated.get(field) else 'OFF'}."
             self._build()
-            await interaction.response.edit_message(embed=embed_from_card(self.card), view=self)
+            await interaction.response.edit_message(**card_kwargs(self.card, edit=True), view=self)
         return callback
 
     async def _toggle_paused(self, interaction: discord.Interaction) -> None:
@@ -238,7 +238,7 @@ class MeView(_OwnedView):
         updated = product_store.set_prefs(self.bot.db, self.owner_id, paused=0 if current.get("paused") else 1)
         self.message = f"⏸ Notifications: {'PAUSED' if updated.get('paused') else 'ACTIVE'}."
         self._build()
-        await interaction.response.edit_message(embed=embed_from_card(self.card), view=self)
+        await interaction.response.edit_message(**card_kwargs(self.card, edit=True), view=self)
 
     async def _delete_cb(self, interaction: discord.Interaction) -> None:
         if not await self._check_owner(interaction):
@@ -246,7 +246,7 @@ class MeView(_OwnedView):
         product_store.delete_user_data(self.bot.db, self.owner_id)
         self.message = "🗑 Deleted your stored preferences, favourites, predictions and votes."
         self._build()
-        await interaction.response.edit_message(embed=embed_from_card(self.card), view=self)
+        await interaction.response.edit_message(**card_kwargs(self.card, edit=True), view=self)
 
     def _nav_cb(self, custom_id: str):
         async def callback(interaction: discord.Interaction) -> None:
@@ -254,7 +254,7 @@ class MeView(_OwnedView):
                 return
             if custom_id == "vct:nav:pickem":
                 view = PickemView(self.bot, self.owner_id)
-                await interaction.response.send_message(embed=embed_from_card(view.card), view=view, ephemeral=True)
+                await interaction.response.send_message(**card_kwargs(view.card), view=view, ephemeral=True)
             elif custom_id.startswith("vct:nav:"):
                 await interaction.response.send_message("Use `/vct home` for the main dashboard.", ephemeral=True)
             else:
@@ -307,4 +307,4 @@ class MvpView(_OwnedView):
         product_store.log_event(self.bot.db, "mvp_vote", self.match_id)
         self.message = f"✅ Vote saved for **{cand['name']}**. You can change your vote any time."
         self._build()
-        await interaction.response.edit_message(embed=embed_from_card(self.card), view=self)
+        await interaction.response.edit_message(**card_kwargs(self.card, edit=True), view=self)

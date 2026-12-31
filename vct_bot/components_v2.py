@@ -45,7 +45,8 @@ def _result_line(row: dict[str, Any]) -> str:
     )
 
 
-def build_dashboard_v2(bot: Any, data: dict[str, Any], *, refresh_seconds: int = 300) -> discord.ui.LayoutView:
+def build_dashboard_v2(bot: Any, data: dict[str, Any], *, refresh_seconds: int = 300,
+                       image_url: str | None = None) -> discord.ui.LayoutView:
     now = data.get("now") or utc_now()
     live = data.get("live") or []
     upcoming = data.get("upcoming") or []
@@ -55,6 +56,11 @@ def build_dashboard_v2(bot: Any, data: dict[str, Any], *, refresh_seconds: int =
 
     view = discord.ui.LayoutView(timeout=3600)
     container = discord.ui.Container(accent_colour=ACCENT)
+    if image_url:
+        try:
+            container.add_item(discord.ui.MediaGallery(discord.MediaGalleryItem(media=image_url)))
+        except Exception:
+            pass
     container.add_item(discord.ui.TextDisplay(
         "# 🏆 ARROWWEE'S VCT LIVE CENTRE\n"
         f"GRID Open Access · VALORANT esports intelligence · refreshed {now.strftime('%d %b %H:%M UTC')} · every {max(1, refresh_seconds // 60)} min"

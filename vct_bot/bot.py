@@ -43,6 +43,7 @@ from .views import (
     StatsView,
     TeamView,
     TextPromptModal,
+    card_kwargs,
     embed_from_card,
 )
 
@@ -88,18 +89,17 @@ class VCTBot(discord.Client):
         channel = self.target_channel(match)
         if channel is None:
             raise RuntimeError("VCT target channel is not configured or not visible to the bot")
-        embed = embed_from_card(card)
         view = ComponentView(self, card, timeout=None) if card.buttons else None
         if match.message_id:
             partial = channel.get_partial_message(match.message_id)
             try:
-                await partial.edit(embed=embed, view=view)
+                await partial.edit(**card_kwargs(card, edit=True), view=view)
                 return channel.id, match.message_id
             except discord.NotFound:
                 # Keep the record alive: recreate the persistent message if an
                 # admin manually deleted it. Completed records are normally never deleted.
                 pass
-        msg = await channel.send(embed=embed, view=view)
+        msg = await channel.send(**card_kwargs(card), view=view)
         return channel.id, msg.id
 
     async def send_reminder(self, match: MatchRecord, card: RenderedCard) -> int | None:
@@ -108,7 +108,7 @@ class VCTBot(discord.Client):
             raise RuntimeError("VCT target channel is not configured")
         view = LinkOnlyView(card) if card.buttons else None
         allowed = discord.AllowedMentions(roles=True, users=False, everyone=False)
-        msg = await channel.send(content=card.content or None, embed=embed_from_card(card), view=view, allowed_mentions=allowed)
+        msg = await channel.send(content=card.content or None, **card_kwargs(card), view=view, allowed_mentions=allowed)
         return msg.id
 
     # ---- dashboard -------------------------------------------------------
@@ -131,18 +131,17 @@ class VCTBot(discord.Client):
         message_id = self.db.get_setting("dashboard_message_id")
         # Always re-edit the persistent dashboard when it exists. This keeps it
         # fresh and repairs it if a message edit or manual change modified it.
-        embed = embed_from_card(card)
         view = ComponentView(self, card, timeout=None)
         if message_id:
             try:
                 partial = channel.get_partial_message(int(message_id))
-                await partial.edit(embed=embed, view=view)
+                await partial.edit(**card_kwargs(card, edit=True), view=view)
                 self.db.set_setting("dashboard_hash", card.hash)
                 return {"ok": True, "edited": True, "message_id": int(message_id)}
             except discord.NotFound:
                 logger.warning("Dashboard message was deleted; posting a new dashboard message")
         msg = await channel.send(
-            embed=embed, view=view, allowed_mentions=discord.AllowedMentions.none()
+            **card_kwargs(card), view=view, allowed_mentions=discord.AllowedMentions.none()
         )
         self.db.set_setting("dashboard_message_id", msg.id)
         self.db.set_setting("dashboard_hash", card.hash)
@@ -169,7 +168,7 @@ class VCTBot(discord.Client):
                 return
             data = intelligence.weekly_digest(self.db, days=7)
             card = product_panels.render_digest_panel(data)
-            await channel.send(embed=embed_from_card(card), allowed_mentions=discord.AllowedMentions.none())
+            await channel.send(**card_kwargs(card), allowed_mentions=discord.AllowedMentions.none())
             self.db.set_setting("last_weekly_digest", iso(utc_now()))
             self.db.log_delivery(None, "digest", "ok", "weekly digest posted")
         except Exception:
@@ -298,9 +297,22 @@ class VCTBot(discord.Client):
         data = await self.platform.dashboard_data()
         data["now"] = utc_now()
         data["me"] = product_service.me_data(self.db, str(interaction.user.id), getattr(interaction.user, "display_name", ""))
-        view = build_dashboard_v2(self, data, refresh_seconds=self._dashboard_interval())
+        image_url = None
+        files: list[discord.File] = []
+        try:
+            import io
+            from . import graphics
+            home_card = panels.render_dashboard(data, refresh_seconds=self._dashboard_interval())
+            rendered = graphics.render_card_image(home_card.embeds[0]) if home_card.embeds else None
+            if rendered:
+                data_bytes, filename, _animated = rendered
+                files = [discord.File(io.BytesIO(data_bytes), filename=filename)]
+                image_url = f"attachment://{filename}"
+        except Exception:
+            logger.exception("Home dashboard image render failed; using text dashboard")
+        view = build_dashboard_v2(self, data, refresh_seconds=self._dashboard_interval(), image_url=image_url)
         product_store.log_event(self.db, "home_view", "v2")
-        await interaction.followup.send(view=view, ephemeral=True)
+        await interaction.followup.send(view=view, files=files, ephemeral=True)
 
     async def _deliver(
         self,
@@ -312,17 +324,16 @@ class VCTBot(discord.Client):
         deferred: bool = False,
     ) -> None:
         view = view or ComponentView(self, card)
-        embed = embed_from_card(card)
         if edit:
             if deferred:
-                await interaction.edit_original_response(embed=embed, view=view)
+                await interaction.edit_original_response(**card_kwargs(card, edit=True), view=view)
             else:
-                await interaction.response.edit_message(embed=embed, view=view)
+                await interaction.response.edit_message(**card_kwargs(card, edit=True), view=view)
         else:
             if deferred:
-                await interaction.followup.send(embed=embed, view=view, ephemeral=True)
+                await interaction.followup.send(**card_kwargs(card), view=view, ephemeral=True)
             else:
-                await interaction.response.send_message(embed=embed, view=view, ephemeral=True)
+                await interaction.response.send_message(**card_kwargs(card), view=view, ephemeral=True)
 
     async def open_nav(self, interaction: discord.Interaction, target: str, *, edit: bool = False) -> None:
         target = (target or "home").lower()
@@ -360,9 +371,9 @@ class VCTBot(discord.Client):
             )
             product_store.log_event(self.db, f"{target}_view", "")
             if edit:
-                await interaction.response.edit_message(embed=embed_from_card(view.card), view=view)
+                await interaction.response.edit_message(**card_kwargs(view.card, edit=True), view=view)
             else:
-                await interaction.response.send_message(embed=embed_from_card(view.card), view=view, ephemeral=True)
+                await interaction.response.send_message(**card_kwargs(view.card), view=view, ephemeral=True)
             return
         if target in ("live", "upcoming", "results", "schedule"):
             if target == "live":
@@ -414,7 +425,7 @@ class VCTBot(discord.Client):
             page = "map"
         card = render_scorecard(match, game_number=game_number, page=page)
         view = ScorecardView(self, match, game_number=game_number, page=page)
-        await interaction.response.send_message(embed=embed_from_card(card), view=view, ephemeral=True)
+        await interaction.response.send_message(**card_kwargs(card), view=view, ephemeral=True)
 
     # ---- custom component dispatcher ------------------------------------
     async def handle_component(self, interaction: discord.Interaction, custom_id: str, values: list[str]) -> None:
@@ -443,9 +454,9 @@ class VCTBot(discord.Client):
             card = render_scorecard(match)
             view = ScorecardView(self, match)
             if self._is_channel_message(interaction):
-                await interaction.response.send_message(embed=embed_from_card(card), view=view, ephemeral=True)
+                await interaction.response.send_message(**card_kwargs(card), view=view, ephemeral=True)
                 return
-            await interaction.response.edit_message(embed=embed_from_card(card), view=view)
+            await interaction.response.edit_message(**card_kwargs(card, edit=True), view=view)
             return
         if custom_id == "vct:pick:team" and values:
             await interaction.response.defer()
@@ -456,7 +467,7 @@ class VCTBot(discord.Client):
             view = TeamView(self, profile)
             view.user_id = str(interaction.user.id)
             view._build()
-            await interaction.edit_original_response(embed=embed_from_card(view.card), view=view)
+            await interaction.edit_original_response(**card_kwargs(view.card, edit=True), view=view)
             return
         if custom_id == "vct:pick:player" and values:
             await interaction.response.defer()
@@ -467,13 +478,13 @@ class VCTBot(discord.Client):
             view = PlayerView(self, profile)
             view.user_id = str(interaction.user.id)
             view._build()
-            await interaction.edit_original_response(embed=embed_from_card(view.card), view=view)
+            await interaction.edit_original_response(**card_kwargs(view.card, edit=True), view=view)
             return
         if custom_id == "vct:pick:map" and values:
             await interaction.response.defer()
             card = product_panels.render_maps_panel(intelligence.map_intelligence(self.db, map_name=values[0]))
             product_store.log_event(self.db, "maps_view", str(values[0]))
-            await interaction.edit_original_response(embed=embed_from_card(card), view=ComponentView(self, card))
+            await interaction.edit_original_response(**card_kwargs(card, edit=True), view=ComponentView(self, card))
             return
         if custom_id == "vct:pick:event" and values:
             await interaction.response.defer()
@@ -482,16 +493,16 @@ class VCTBot(discord.Client):
                 await interaction.followup.send("Event not found in stored matches or GRID.", ephemeral=True)
                 return
             view = EventView(self, data)
-            await interaction.edit_original_response(embed=embed_from_card(view.card), view=view)
+            await interaction.edit_original_response(**card_kwargs(view.card, edit=True), view=view)
             return
         if custom_id == "vct:rank:region" and values:
             rankings = self.platform.rankings(values[0])
             card = panels.render_rankings_panel(rankings)
             view = ComponentView(self, card)
             if self._is_channel_message(interaction):
-                await interaction.response.send_message(embed=embed_from_card(card), view=view, ephemeral=True)
+                await interaction.response.send_message(**card_kwargs(card), view=view, ephemeral=True)
             else:
-                await interaction.response.edit_message(embed=embed_from_card(card), view=view)
+                await interaction.response.edit_message(**card_kwargs(card, edit=True), view=view)
             return
         if custom_id == "vct:fav:remove" and values:
             raw = values[0]
@@ -500,9 +511,9 @@ class VCTBot(discord.Client):
             card = panels.render_favorites_panel(self.db.list_favorites(str(interaction.user.id)))
             view = ComponentView(self, card)
             if self._is_channel_message(interaction):
-                await interaction.response.send_message(embed=embed_from_card(card), view=view, ephemeral=True)
+                await interaction.response.send_message(**card_kwargs(card), view=view, ephemeral=True)
             else:
-                await interaction.response.edit_message(embed=embed_from_card(card), view=view)
+                await interaction.response.edit_message(**card_kwargs(card, edit=True), view=view)
             return
         # Unknown component: tell Discord instead of failing silently.
         if not interaction.response.is_done():
@@ -541,7 +552,7 @@ class VCTBot(discord.Client):
         view = TeamView(self, profile)
         view.user_id = str(interaction.user.id)
         view._build()
-        await interaction.followup.send(embed=embed_from_card(view.card), view=view, ephemeral=True)
+        await interaction.followup.send(**card_kwargs(view.card), view=view, ephemeral=True)
 
     async def player_command(
         self, interaction: discord.Interaction, name: str, *, deferred: bool = True,
@@ -565,7 +576,7 @@ class VCTBot(discord.Client):
         view = PlayerView(self, profile)
         view.user_id = str(interaction.user.id)
         view._build()
-        await interaction.followup.send(embed=embed_from_card(view.card), view=view, ephemeral=True)
+        await interaction.followup.send(**card_kwargs(view.card), view=view, ephemeral=True)
 
     async def event_command(self, interaction: discord.Interaction, name: str) -> None:
         await interaction.response.defer(ephemeral=True)
@@ -574,7 +585,7 @@ class VCTBot(discord.Client):
             await interaction.followup.send("No stored matches or GRID event found for that name. Try `/vct events` or `/vct search query:`.", ephemeral=True)
             return
         view = EventView(self, data)
-        await interaction.followup.send(embed=embed_from_card(view.card), view=view, ephemeral=True)
+        await interaction.followup.send(**card_kwargs(view.card), view=view, ephemeral=True)
 
     # ---- loops / lifecycle ----------------------------------------------
     async def setup_hook(self) -> None:
@@ -668,11 +679,7 @@ class VCTBot(discord.Client):
             await interaction.response.defer(ephemeral=True)
             rows = self.db.query_results(team=team, event=event, region=region, days=days, stage=stage, limit=25)
             card = panels.render_match_list(rows, "results")
-            await interaction.followup.send(embed=embed_from_card(card), view=ComponentView(self, card), ephemeral=True)
-
-        @vct.command(name="schedule", description="Show upcoming VALORANT fixtures")
-        async def schedule(interaction: discord.Interaction):
-            await self.open_nav(interaction, "schedule", edit=False)
+            await interaction.followup.send(**card_kwargs(card), view=ComponentView(self, card), ephemeral=True)
 
         @vct.command(name="events", description="Browse upcoming VALORANT events and qualifiers")
         async def events_cmd(interaction: discord.Interaction):
@@ -700,7 +707,7 @@ class VCTBot(discord.Client):
                 return
             card = panels.render_match_list(rows[:10], "results")
             await interaction.response.send_message(
-                embed=embed_from_card(card), view=ComponentView(self, card), ephemeral=True
+                **card_kwargs(card), view=ComponentView(self, card), ephemeral=True
             )
 
         @match_cmd.autocomplete("match_id")
@@ -787,7 +794,7 @@ class VCTBot(discord.Client):
                 )
                 return
             card = panels.render_rankings_panel(self.platform.rankings(key))
-            await interaction.response.send_message(embed=embed_from_card(card), view=ComponentView(self, card), ephemeral=True)
+            await interaction.response.send_message(**card_kwargs(card), view=ComponentView(self, card), ephemeral=True)
 
         @rankings_cmd.autocomplete("region")
         async def rankings_ac(interaction: discord.Interaction, current: str):
@@ -797,7 +804,7 @@ class VCTBot(discord.Client):
         @vct.command(name="stats", description="Open the interactive statistics explorer")
         async def stats_cmd(interaction: discord.Interaction):
             view = StatsView(self)
-            await interaction.response.send_message(embed=embed_from_card(view.card), view=view, ephemeral=True)
+            await interaction.response.send_message(**card_kwargs(view.card), view=view, ephemeral=True)
 
         # ---- compare ----
         @vct.command(name="compare", description="Compare two teams or two players")
@@ -814,7 +821,7 @@ class VCTBot(discord.Client):
             else:
                 data = analytics.compare_teams(self.db, a, b)
                 card = panels.render_compare_teams_panel(data)
-            await interaction.followup.send(embed=embed_from_card(card), view=ComponentView(self, card), ephemeral=True)
+            await interaction.followup.send(**card_kwargs(card), view=ComponentView(self, card), ephemeral=True)
 
         @compare_cmd.autocomplete("a")
         async def compare_a_ac(interaction: discord.Interaction, current: str):
@@ -843,7 +850,7 @@ class VCTBot(discord.Client):
             )
             card = product_panels.render_meta_panel(data)
             product_store.log_event(self.db, "meta_view", f"{region or 'All'}:{map_name or 'All'}"[:60])
-            await interaction.followup.send(embed=embed_from_card(card), view=ComponentView(self, card), ephemeral=True)
+            await interaction.followup.send(**card_kwargs(card), view=ComponentView(self, card), ephemeral=True)
 
         @meta_cmd.autocomplete("region")
         async def meta_region_ac(interaction: discord.Interaction, current: str):
@@ -866,7 +873,7 @@ class VCTBot(discord.Client):
             )
             card = product_panels.render_maps_panel(data)
             product_store.log_event(self.db, "maps_view", str(map_name or "all")[:60])
-            await interaction.followup.send(embed=embed_from_card(card), view=ComponentView(self, card), ephemeral=True)
+            await interaction.followup.send(**card_kwargs(card), view=ComponentView(self, card), ephemeral=True)
 
         @maps_cmd.autocomplete("map_name")
         async def maps_map_ac(interaction: discord.Interaction, current: str):
@@ -888,7 +895,7 @@ class VCTBot(discord.Client):
                 return
             card = product_panels.render_h2h_panel(data)
             product_store.log_event(self.db, "h2h_view", f"{data['team_a']['name']} vs {data['team_b']['name']}"[:60])
-            await interaction.followup.send(embed=embed_from_card(card), view=ComponentView(self, card), ephemeral=True)
+            await interaction.followup.send(**card_kwargs(card), view=ComponentView(self, card), ephemeral=True)
 
         @h2h_cmd.autocomplete("team_a")
         async def h2h_a_ac(interaction: discord.Interaction, current: str):
@@ -913,7 +920,7 @@ class VCTBot(discord.Client):
                 return
             card = product_panels.render_report_panel(kind, data)
             product_store.log_event(self.db, "report_view", f"{kind}:{name}"[:60])
-            await interaction.followup.send(embed=embed_from_card(card), view=ComponentView(self, card), ephemeral=True)
+            await interaction.followup.send(**card_kwargs(card), view=ComponentView(self, card), ephemeral=True)
 
         @report_cmd.autocomplete("name")
         async def report_name_ac(interaction: discord.Interaction, current: str):
@@ -928,7 +935,7 @@ class VCTBot(discord.Client):
             await interaction.response.defer(ephemeral=True)
             card = product_panels.render_digest_panel(intelligence.weekly_digest(self.db, days=7))
             product_store.log_event(self.db, "digest_view", "")
-            await interaction.followup.send(embed=embed_from_card(card), view=ComponentView(self, card), ephemeral=True)
+            await interaction.followup.send(**card_kwargs(card), view=ComponentView(self, card), ephemeral=True)
 
         # ---- Phase 6: personalization, pick'em, MVP ----
         @vct.command(name="pickem", description="Predict upcoming match winners (free points, no betting)")
@@ -953,7 +960,7 @@ class VCTBot(discord.Client):
             following = product_store.follow(self.db, str(interaction.user.id), k, key, label)
             product_store.log_event(self.db, "follow", f"{k}:{label}"[:60])
             if following:
-                msg = f"✅ Following {k} **{label}**. See it in `/vct me` and `/vct favorites`."
+                msg = f"✅ Following {k} **{label}**. See it in `/vct me`."
             else:
                 msg = f"➖ Unfollowed {k} **{label}**."
             await interaction.response.send_message(msg, ephemeral=True)
@@ -999,7 +1006,7 @@ class VCTBot(discord.Client):
                 return
             view = MvpView(self, str(interaction.user.id), str(row["id"]))
             product_store.log_event(self.db, "mvp_open", str(row["id"]))
-            await interaction.response.send_message(embed=embed_from_card(view.card), view=view, ephemeral=True)
+            await interaction.response.send_message(**card_kwargs(view.card), view=view, ephemeral=True)
 
         @mvp_cmd.autocomplete("match_id")
         async def mvp_ac(interaction: discord.Interaction, current: str):
@@ -1014,24 +1021,14 @@ class VCTBot(discord.Client):
                     break
             return choices
 
-        # ---- favorites / alerts / search ----
-        @vct.command(name="favorites", description="Show your followed teams and players")
-        async def favorites(interaction: discord.Interaction):
-            card = panels.render_favorites_panel(self.db.list_favorites(str(interaction.user.id)))
-            await interaction.response.send_message(embed=embed_from_card(card), view=ComponentView(self, card), ephemeral=True)
-
-        @vct.command(name="alerts", description="Configure your VCT match alert roles")
-        async def alerts_cmd(interaction: discord.Interaction):
-            card = render_alerts_panel(self._alert_role_map())
-            await interaction.response.send_message(embed=embed_from_card(card), view=AlertsView(self), ephemeral=True)
-
+        # ---- search (favorites and alerts live in the dashboard buttons and /vct me) ----
         @vct.command(name="search", description="Search teams, players, events and stored matches")
         @app_commands.describe(query="Name, event or match ID")
         async def search_cmd(interaction: discord.Interaction, query: str):
             await interaction.response.defer(ephemeral=True)
             results = await self.platform.search(query)
             card = panels.render_search_panel(results)
-            await interaction.followup.send(embed=embed_from_card(card), view=ComponentView(self, card), ephemeral=True)
+            await interaction.followup.send(**card_kwargs(card), view=ComponentView(self, card), ephemeral=True)
 
         # ---- status ----
         @vct.command(name="status", description="Show data connection, freshness and stored match status")
@@ -1077,11 +1074,11 @@ class VCTBot(discord.Client):
             if panel_id:
                 try:
                     msg = channel.get_partial_message(int(panel_id))
-                    await msg.edit(embed=embed_from_card(card), view=AlertsView(self))
+                    await msg.edit(**card_kwargs(card, edit=True), view=AlertsView(self))
                 except discord.NotFound:
                     msg = None
             if msg is None:
-                msg = await channel.send(embed=embed_from_card(card), view=AlertsView(self))
+                msg = await channel.send(**card_kwargs(card), view=AlertsView(self))
             self.db.set_setting("alerts_panel_message_id", msg.id)
             await interaction.followup.send(f"Alerts panel is ready in {channel.mention}.", ephemeral=True)
 
@@ -1230,7 +1227,7 @@ class VCTBot(discord.Client):
             data["cache_hits"] = self.db.get_setting("counter_cache_hits") or 0
             data["cache_misses"] = self.db.get_setting("counter_cache_misses") or 0
             card = product_panels.render_analytics_panel(data)
-            await interaction.followup.send(embed=embed_from_card(card), view=ComponentView(self, card), ephemeral=True)
+            await interaction.followup.send(**card_kwargs(card), view=ComponentView(self, card), ephemeral=True)
 
         @admin.command(name="entitlement", description="Simulate a feature tier for one member (no payments active)")
         @app_commands.describe(user="Member", tier="free, pro, server_pro, organization or reset")

@@ -1,5 +1,13 @@
 # Changelog — ArrowWee's VCT Tracker
 
+## 2027-01-01 — Image cards, animated live cards and command limit fix
+
+- **Fixed production crash loop:** `/vct` had 28 children (24 commands + admin + backfill groups) while Discord allows at most 25 per command group, so startup failed with `ValueError: maximum number of child commands exceeded`. Removed three redundant top-level commands — `/vct schedule` (use `/vct upcoming`), `/vct favorites` (use `/vct me` or the dashboard button) and `/vct alerts` (use the alerts panel buttons or `/vct admin setup-alerts`). `/vct` now has exactly 25 children.
+- **Every bot card is now a generated image:** new `vct_bot/graphics.py` (Pillow, no network) draws embed cards as branded 1200px PNG images with a dark gradient, accent glow, rich text, bold/code styling, field panels and footer. `card_kwargs()` in `views.py` attaches the image and keeps only a slim title/footer embed, so all responses, follow-ups, edits, the persistent dashboard, match cards, reminders, scorecards, team/player/event panels, reports, pick'em, MVP and admin panels switch to image format automatically. If Pillow or drawing fails, the card falls back to the original text embed.
+- **Animated live cards:** live match cards render as an 8-frame animated GIF with a pulsing red border and LIVE pill. Other cards are PNG.
+- **`/vct home` Components V2 dashboard** now embeds the generated dashboard image in a MediaGallery.
+- `Pillow>=10,<14` added to `requirements.txt`. Tests: 44 passed, 18 subtests passed (5 new tests in `tests/test_graphics.py`).
+
 ## 2026-12-31 — Legacy team identity fix and data quality check
 
 - New `vct_bot/data_quality.py`: re-aligns old GRID matches whose match-row team IDs/names were swapped against the Series State player rows (171 matches on the local full-history test DB: 170 ID swaps, 1 changed-ID mapping). Match rows take the player/game team IDs and names; shorts/logos stay on their side. Missing Series State team rows are added to `teams`.
